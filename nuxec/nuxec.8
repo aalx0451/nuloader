@@ -1,0 +1,105 @@
+.Dd December 2, 2026
+.Dt NUXEC 8
+.Os
+.Sh NAME
+.Nm nuxec
+.Nd execute ARMv7 payloads via XNU deep-sleep vector
+.Sh SYNOPSIS
+.Nm
+.Fl p
+.Op Fl v
+.Nm
+.Fl s
+.Op Fl v
+.Op Fl w Ar sec
+.Nm
+.Fl e Ar file
+.Op Fl nv
+.Op Fl a Ar addr
+.Op Fl w Ar sec
+.Sh DESCRIPTION
+The
+.Nm
+utility writes a raw binary payload to physical memory and hijacks the XNU
+kernel wake routine.
+Upon resume from deep sleep, execution jumps directly to the payload with
+the MMU disabled.
+Physical offsets and the kernel ASLR slide are resolved at runtime via IOKit.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a Ar addr
+Load address.
+Must be 4-byte aligned, at least 16 MB above the RAM base, and below VRAM.
+Defaults to 8 MB below the VRAM base, aligned to 1 MB.
+Ignored with
+.Fl s .
+.It Fl e Ar file
+Load
+.Ar file
+into physical memory, patch the wake vector, and suspend the system.
+.It Fl n
+Dry run.
+Locate the wake vector and validate addresses, but do not write to memory
+or sleep.
+Only valid with
+.Fl e .
+.It Fl p
+Probe mode.
+Print RAM base, size, VRAM base, calculated load address, ASLR slide, and
+the wake vector offset.
+Does not modify system state.
+.It Fl s
+Sleep test.
+Schedule a wake timer and enter deep sleep without staging a payload.
+.It Fl v
+Verbose output.
+.It Fl w Ar sec
+Wake timer in seconds (0.1\(en300.0).
+Default is 2.0.
+.El
+.Sh IMPLEMENTATION NOTES
+The RAM base is taken from the
+.Li Kernel-__TEXT
+entry in
+.Pa IODeviceTree:/chosen/memory-map ,
+aligned to 1 MB.
+VRAM base is read from
+.Pa IODeviceTree:/vram .
+.Pp
+The wake vector is located within the first 2 MB of the kernel text segment
+by matching the opcode sequence:
+.Bd -literal -offset indent
+E79FE00E    ldr  lr, [pc, lr]
+EAFFFFFE    b    .+4
+F10C00C0    cpsid if
+.Ed
+.Pp
+The match must be unique.
+The instruction is patched with an indirect branch to the payload address.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Inspect memory layout and ASLR slide:
+.Pp
+.Dl # nuxec -p
+.Pp
+Validate execution path without writing or sleeping:
+.Pp
+.Dl # nuxec -n -v -e u-boot.bin
+.Pp
+Execute payload at a specified address with a 5-second wake timer:
+.Pp
+.Dl # nuxec -a 0x5f000000 -w 5.0 -e u-boot.bin
+.Sh CAVEATS
+Requires root privileges and
+.Nm tfp0 .
+The binary must be signed with the
+.Li task_for_pid-allow
+and
+.Li com.apple.system-task-ports
+entitlements.
+.Sh SEE ALSO
+.Xr ldid 1 ,
+.Xr task_for_pid 2 ,
+.Xr vm_protect 2
