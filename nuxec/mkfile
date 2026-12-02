@@ -1,0 +1,17 @@
+CC = clang
+CFLAGS = -std=c2y -fdefer-ts
+LDFLAGS = -framework CoreFoundation -framework IOKit
+SRCS = nuxec.c
+DEPS = $SRCS nuxec.h
+TARGET = nuxec
+
+all:VQ: $TARGET
+
+$TARGET:Q: $DEPS
+    printf "\tCCLD\t$target\n"
+    $CC $CFLAGS $LDFLAGS $SRCS -o $TARGET
+    printf "\tLDID\t$target\n"
+    ldid -S$target.plist $target
+
+clean:VQ:
+    rm -rf $TARGET
