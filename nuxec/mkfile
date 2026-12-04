@@ -13,5 +13,8 @@ $TARGET:Q: $DEPS
     printf "\tLDID\t$target\n"
     ldid -S$target.plist $target
 
+compile_flags.txt:Q: mkfile
+    printf "%s\n" $CFLAGS | tee $target
+
 clean:VQ:
-    rm -rf $TARGET
+    rm -rf $TARGET compile_flags.txt
