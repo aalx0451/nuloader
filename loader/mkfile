@@ -19,7 +19,7 @@ TARGET_BIN = nuloader.bin
 
 HDRS       = `find $INCDIR -name '*.h' 2>/dev/null`
 C_SRCS     = `find src     -name '*.c' 2>/dev/null`
-S_SRCS     = crt0.S
+S_SRCS     = crt0.S `find src -name '*.S' 2>/dev/null`
 
 OBJS_C     = ${C_SRCS:%.c=$OBJDIR/%.o}
 OBJS_S     = ${S_SRCS:%.S=$OBJDIR/%.o}

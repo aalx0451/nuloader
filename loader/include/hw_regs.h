@@ -51,6 +51,13 @@ constexpr uint32_t GPIO_PIN_VOLDOWN = 59u;
 constexpr uint32_t GPIO_PIN_I2C0_SDA = 170u;
 constexpr uint32_t GPIO_PIN_I2C0_SCL = 171u;
 
+constexpr uint32_t GPIO_OUTPUT_CLR_MASK = 0x027fu;
+constexpr uint32_t GPIO_OUTPUT_LOW_BITS = 0x0212u;
+constexpr uint32_t GPIO_OUTPUT_HIGH_BITS = 0x0213u;
+
+constexpr uint32_t GPIO_PIN_LCD_RESET = (0x11u * 8u) + 7u;
+constexpr uint32_t GPIO_PIN_LCD_LDO = (0x12u * 8u) + 1u;
+
 // I2C0
 constexpr uintptr_t I2C0_BASE = 0x3320'0000u;
 constexpr uint32_t I2C_REG_TX = 0x00u;
@@ -83,3 +90,106 @@ constexpr uint8_t PMU_REG_BL_MSB = 0xd0u;
 constexpr uint8_t PMU_REG_BL_LSB = 0xd1u;
 constexpr uint8_t PMU_REG_BL_EN = 0xd2u;
 constexpr uint8_t PMU_REG_BL_CFG = 0xd3u;
+
+// VRAM & Display
+constexpr uintptr_t VRAM_BASE = 0x9f6f'c000u;
+constexpr uint32_t DISPLAY_WIDTH = 1024u;
+constexpr uint32_t DISPLAY_HEIGHT = 768u;
+constexpr uint32_t DISPLAY_STRIDE = DISPLAY_WIDTH * 4u;
+constexpr uint32_t DISPLAY_PIXCLK_HZ = 68'400'000u;
+
+constexpr uint32_t DISPLAY_HFP = 133u;
+constexpr uint32_t DISPLAY_HBP = 133u;
+constexpr uint32_t DISPLAY_HSYNC = 135u;
+constexpr uint32_t DISPLAY_VFP = 10u;
+constexpr uint32_t DISPLAY_VBP = 10u;
+constexpr uint32_t DISPLAY_VSYNC = 12u;
+
+// PLL
+constexpr uint32_t PMGR_PLL3_OFFSET = 0x0018u;
+constexpr uint32_t PMGR_PLL_ENABLE = (1u << 31);
+constexpr uint32_t PMGR_PLL_BYPASS_MASK = 0x4080'0000u;
+constexpr uint32_t PMGR_PLL_BYPASS_HZ = 24'000'000u;
+constexpr uint64_t PMGR_PLL_REF_HZ = 48'000'000ull;
+
+constexpr uint32_t PMGR_CLK_DIV_MASK = 0x1fu;
+constexpr uint32_t PMGR_CLK_VID0 = 0x09u;
+constexpr uint32_t PMGR_CLK_VID1 = 0x0au;
+constexpr uint32_t PMGR_CLK_DISP_DIV2 = 0x12u;
+constexpr uint32_t PMGR_CLK_MIPI = 0x14u;
+
+constexpr uint32_t PMGR_PS_PERIPH_RT_A = 0x11u;
+constexpr uint32_t PMGR_PS_CLCD_A = 0x15u;
+constexpr uint32_t PMGR_PS_PERIPH_RT_B = 0x17u;
+constexpr uint32_t PMGR_PS_MIPI_DSI = 0x18u;
+constexpr uint32_t PMGR_PS_CLCD_B = 0x19u;
+
+// DisplayPipe
+constexpr uintptr_t DP_BASE = 0x3a10'0000u;
+constexpr uint32_t DP_REG_INTR_CLR = 0x102cu;
+constexpr uint32_t DP_REG_SIZE = 0x1030u;
+constexpr uint32_t DP_REG_ENAB = 0x1038u;
+constexpr uint32_t DP_REG_CTL = 0x104cu;
+constexpr uint32_t DP_REG_TUNABLE_105C = 0x105cu;
+
+constexpr uint32_t DP_REG_BLEND_CTL = 0x2040u;
+constexpr uint32_t DP_REG_TUNABLE_205C = 0x205cu;
+constexpr uint32_t DP_REG_TUNABLE_2060 = 0x2060u;
+constexpr uint32_t DP_REG_UNDERRUN_COLOR = 0x2064u;
+constexpr uint32_t DP_REG_TUNABLE_2068 = 0x2068u;
+constexpr uint32_t DP_REG_TUNABLE_2078 = 0x2078u;
+constexpr uint32_t DP_REG_TUNABLE_2088 = 0x2088u;
+
+constexpr uint32_t DP_REG_UI0_FMT = 0x4040u;
+constexpr uint32_t DP_REG_UI0_ADDR = 0x4044u;
+constexpr uint32_t DP_REG_UI0_STRIDE = 0x4048u;
+constexpr uint32_t DP_REG_UI0_SRC_XY = 0x404cu;
+constexpr uint32_t DP_REG_UI0_SRC_SIZE = 0x4050u;
+constexpr uint32_t DP_REG_UI0_DST_XY = 0x4054u;
+constexpr uint32_t DP_REG_UI0_DST_SIZE = 0x4058u;
+constexpr uint32_t DP_REG_UI0_UNK_405C = 0x405cu;
+constexpr uint32_t DP_REG_UI0_UNK_4060 = 0x4060u;
+constexpr uint32_t DP_REG_UI0_CLIP_SIZE = 0x4070u;
+constexpr uint32_t DP_REG_UI0_SCALE_X_OFF = 0x4080u;
+constexpr uint32_t DP_REG_UI0_SCALE_Y_OFF = 0x4084u;
+constexpr uint32_t DP_REG_UI0_SCALE_X = 0x4088u;
+constexpr uint32_t DP_REG_UI0_SCALE_Y = 0x408cu;
+constexpr uint32_t DP_REG_UI0_MMU_EN = 0x4090u;
+constexpr uint32_t DP_REG_UI0_UNK_4094 = 0x4094u;
+
+// RGBOUT & DPLINK
+constexpr uintptr_t RGBOUT_BASE = 0x3920'0000u;
+constexpr uint32_t RGBOUT_REG_CTL = 0x00u;
+constexpr uint32_t RGBOUT_REG_CFG = 0x04u;
+constexpr uint32_t RGBOUT_REG_UNK_14 = 0x14u;
+constexpr uint32_t RGBOUT_REG_UNK_18 = 0x18u;
+constexpr uint32_t RGBOUT_REG_GAMMA_EN = 0x2cu;
+constexpr uint32_t RGBOUT_REG_GAMMA_ADDR = 0x34u;
+constexpr uint32_t RGBOUT_REG_GAMMA_DATA = 0x38u;
+constexpr uint32_t RGBOUT_REG_EN = 0x50u;
+constexpr uint32_t RGBOUT_REG_POL = 0x54u;
+constexpr uint32_t RGBOUT_REG_VTIMING = 0x58u;
+constexpr uint32_t RGBOUT_REG_HTIMING = 0x5cu;
+constexpr uint32_t RGBOUT_REG_ACTIVESIZE = 0x60u;
+
+constexpr uintptr_t DPLINK_BASE = 0x3930'0000u;
+constexpr uint32_t DPLINK_REG_CTL = 0x00u;
+constexpr uint32_t DPLINK_REG_CFG = 0x04u;
+constexpr uint32_t DPLINK_REG_UNK_10 = 0x10u;
+
+// MIPI DSIM
+constexpr uintptr_t MIPI_BASE = 0x3950'0000u;
+constexpr uint32_t MIPI_REG_STATUS = 0x00u;
+constexpr uint32_t MIPI_REG_SWRST = 0x04u;
+constexpr uint32_t MIPI_REG_CLKCTRL = 0x08u;
+constexpr uint32_t MIPI_REG_CONFIG = 0x10u;
+constexpr uint32_t MIPI_REG_ESCMODE = 0x14u;
+constexpr uint32_t MIPI_REG_MDRESOL = 0x18u;
+constexpr uint32_t MIPI_REG_MVPORCH = 0x1cu;
+constexpr uint32_t MIPI_REG_MHPORCH = 0x20u;
+constexpr uint32_t MIPI_REG_MSYNC = 0x24u;
+constexpr uint32_t MIPI_REG_SDRESOL = 0x28u;
+constexpr uint32_t MIPI_REG_PKTHDR = 0x34u;
+constexpr uint32_t MIPI_REG_FIFO_40 = 0x40u;
+constexpr uint32_t MIPI_REG_FIFO_44 = 0x44u;
+constexpr uint32_t MIPI_REG_PLLCTRL = 0x4cu;
