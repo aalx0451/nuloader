@@ -16,9 +16,17 @@ constexpr uint32_t HOLD_REBOOT_MS = 500u;
     io_init();
 
     puts("hello, world!\n");
-    puts("Vol-:         turn off screen");
-    puts("Vol+:         turn on screen");
-    puts("Power (hold): reboot to host OS");
+
+    printf("\x1b[1;33mVol-\x1b[0m:         turn off screen\n"
+           "\x1b[1;32mVol+\x1b[0m:         turn on screen\n"
+           "\x1b[1;31mPower (hold)\x1b[0m: reboot to host OS\n\n");
+
+    printf("\x1b[48;2;91;206;250m  "
+           "\x1b[48;2;245;169;184m  "
+           "\x1b[48;2;255;255;255m  "
+           "\x1b[48;2;245;169;184m  "
+           "\x1b[48;2;91;206;250m  "
+           "\x1b[0m  \x1b[38;5;245m(here should be colors)\x1b[0m\n");
 
     io_set_backlight(true, PMU_BL_LEVEL_MAX);
 
