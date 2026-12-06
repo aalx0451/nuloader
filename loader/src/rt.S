@@ -3,12 +3,18 @@
     .arm
 
     .global __aeabi_uidiv, __aeabi_uidivmod, __aeabi_uldivmod
+    .global __aeabi_memcpy8, __aeabi_memcpy4
+    .global __aeabi_memclr8, __aeabi_memclr4
     .weak   __aeabi_idiv0
 
     .type   __aeabi_uidiv, %function
     .type   __aeabi_uidivmod, %function
     .type   __aeabi_uldivmod, %function
     .type   __aeabi_idiv0, %function
+    .type   __aeabi_memcpy8, %function
+    .type   __aeabi_memcpy4, %function
+    .type   __aeabi_memclr8, %function
+    .type   __aeabi_memclr4, %function
 
 __aeabi_uidiv:
 __aeabi_uidivmod:
@@ -97,3 +103,132 @@ __aeabi_idiv0:
     mov     r2, #0
     mov     r3, #0
     bx      lr
+
+    .p2align 3
+__aeabi_memcpy8:
+__aeabi_memcpy4:
+    subs    r2, r2, #32
+    bhs     .Lge32_cpy
+.Lsmall_cpy:
+    lsls    r2, r2, #28         @ C = bit4 (16), N = bit3 (8)
+    ldmiacs r1!, {r3, ip}
+    stmiacs r0!, {r3, ip}
+    ldmiacs r1!, {r3, ip}
+    stmiacs r0!, {r3, ip}
+    ldmiami r1!, {r3, ip}
+    stmiami r0!, {r3, ip}
+    lsls    r2, r2, #2          @ C = bit2 (4), N = bit1 (2)
+    ldrcs   r3, [r1], #4
+    strcs   r3, [r0], #4
+    ldrhmi  r3, [r1], #2
+    strhmi  r3, [r0], #2
+    lsls    r2, r2, #2          @ C = bit0 (1)
+    ldrbcs  r3, [r1], #1
+    strbcs  r3, [r0], #1
+    bx      lr
+.Lge32_cpy:
+    cmp     r2, #96             @ orig >= 128?
+    bhs     .Llarge_cpy
+.Lloop32_cpy:
+    ldmia   r1!, {r3, ip}       @ 32..127B without stack
+    stmia   r0!, {r3, ip}
+    ldmia   r1!, {r3, ip}
+    stmia   r0!, {r3, ip}
+    ldmia   r1!, {r3, ip}
+    stmia   r0!, {r3, ip}
+    ldmia   r1!, {r3, ip}
+    stmia   r0!, {r3, ip}
+    subs    r2, r2, #32
+    bhs     .Lloop32_cpy
+    b       .Lsmall_cpy
+.Llarge_cpy:
+    push    {r4 - r11}
+    ands    ip, r0, #28         @ align dst to 32B
+    beq     .Laligned32_cpy
+    rsb     ip, ip, #32
+    sub     r2, r2, ip
+    tst     ip, #4
+    ldrne   r3, [r1], #4
+    strne   r3, [r0], #4
+    tst     ip, #8
+    ldmiane r1!, {r3, r4}
+    stmiane r0!, {r3, r4}
+    tst     ip, #16
+    ldmiane r1!, {r3 - r6}
+    stmiane r0!, {r3 - r6}
+.Laligned32_cpy:
+    sub     r2, r2, #32         @ r2 = rem - 64 (>= 4)
+.Lloop64_cpy:
+    pld     [r1, #128]
+    ldmia   r1!, {r4 - r11}
+    stmia   r0!, {r4 - r11}
+    ldmia   r1!, {r4 - r11}
+    stmia   r0!, {r4 - r11}
+    subs    r2, r2, #64
+    bhs     .Lloop64_cpy
+    adds    r2, r2, #32         @ trailing 32B?
+    ldmiacs r1!, {r4 - r11}
+    stmiacs r0!, {r4 - r11}
+    pop     {r4 - r11}
+    b       .Lsmall_cpy
+
+    .p2align 3
+__aeabi_memclr8:
+__aeabi_memclr4:
+    mov     r2, #0
+    mov     r3, #0
+    subs    r1, r1, #32
+    bhs     .Lge32_clr
+.Lsmall_clr:
+    lsls    r1, r1, #28         @ C = bit4 (16), N = bit3 (8)
+    stmiacs r0!, {r2, r3}
+    stmiacs r0!, {r2, r3}
+    stmiami r0!, {r2, r3}
+    lsls    r1, r1, #2          @ C = bit2 (4), N = bit1 (2)
+    strcs   r2, [r0], #4
+    strhmi  r2, [r0], #2
+    lsls    r1, r1, #2          @ C = bit0 (1)
+    strbcs  r2, [r0], #1
+    bx      lr
+.Lge32_clr:
+    cmp     r1, #96             @ orig >= 128?
+    bhs     .Llarge_clr
+.Lloop32_clr:
+    stmia   r0!, {r2, r3}       @ 32..127B without stack
+    stmia   r0!, {r2, r3}
+    stmia   r0!, {r2, r3}
+    stmia   r0!, {r2, r3}
+    subs    r1, r1, #32
+    bhs     .Lloop32_clr
+    b       .Lsmall_clr
+.Llarge_clr:
+    push    {r4 - r9}
+    mov     r4, #0
+    mov     r5, #0
+    mov     r6, #0
+    mov     r7, #0
+    mov     r8, #0
+    mov     r9, #0
+    ands    ip, r0, #60         @ align dst to 64B cache line
+    beq     .Laligned64_clr
+    rsb     ip, ip, #64
+    sub     r1, r1, ip
+    tst     ip, #4
+    strne   r2, [r0], #4
+    tst     ip, #8
+    stmiane r0!, {r2, r3}
+    tst     ip, #16
+    stmiane r0!, {r2 - r5}
+    tst     ip, #32
+    stmiane r0!, {r2 - r9}
+.Laligned64_clr:
+    sub     r1, r1, #32         @ r1 = rem - 64 (>= 4)
+.Lloop64_clr:
+    stmia   r0!, {r2 - r9}
+    stmia   r0!, {r2 - r9}
+    subs    r1, r1, #64
+    bhs     .Lloop64_clr
+    adds    r1, r1, #32         @ trailing 32B?
+    stmiacs r0!, {r2 - r9}
+    pop     {r4 - r9}
+    b       .Lsmall_clr
