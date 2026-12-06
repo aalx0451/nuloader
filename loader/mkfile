@@ -10,7 +10,7 @@ CFLAGS     = -target armv7-none-eabi -mcpu=cortex-a9 -marm -mfloat-abi=soft \
              -fno-unwind-tables -ffunction-sections -fdata-sections -Os \
              -I$INCDIR -Weverything -fdefer-ts \
              -Wno-pre-c23-compat -Wno-c++98-compat -Wno-declaration-after-statement -Wno-unsafe-buffer-usage \
-             -fpie
+             -Wno-pre-c2y-compat -fpie
 ASFLAGS    = --target=armv7-none-eabi -mcpu=cortex-a9 -marm -mfloat-abi=soft
 LDFLAGS    = -T linker.ld -z noexecstack --no-warn-rwx-segments --gc-sections
 
