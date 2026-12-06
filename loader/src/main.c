@@ -1,10 +1,4 @@
-#include <hw_regs.h>
 #include <io.h>
-#include <pmgr.h>
-#include <pmu.h>
-#include <timer.h>
-
-#include <stdint.h>
 
 constexpr uint32_t POLL_INTERVAL_US = 1'000u;
 constexpr uint32_t HOLD_REBOOT_MS = 500u;
@@ -14,36 +8,41 @@ constexpr uint32_t HOLD_REBOOT_MS = 500u;
 [[noreturn]] void nuloader_main(void)
 {
     io_init();
+    io_set_backlight(true, IO_BL_LEVEL_MAX);
 
-    puts("hello, world!\n");
-
+    puts("Welcome to nuloader!\n");
     printf("\x1b[1;33mVol-\x1b[0m:         turn off screen\n"
            "\x1b[1;32mVol+\x1b[0m:         turn on screen\n"
            "\x1b[1;31mPower (hold)\x1b[0m: reboot to host OS\n\n");
 
-    printf("\x1b[48;2;91;206;250m  "
-           "\x1b[48;2;245;169;184m  "
-           "\x1b[48;2;255;255;255m  "
-           "\x1b[48;2;245;169;184m  "
-           "\x1b[48;2;91;206;250m  "
-           "\x1b[0m  \x1b[38;5;245m(here should be colors)\x1b[0m\n");
+    uint64_t t0 = io_uptime_ms();
+    if (io_fs_init()) {
+        uint64_t dt = io_uptime_ms() - t0;
+        fs_info_t info;
+        if (io_fs_info(&info)) {
+            printf("\x1b[1;32m[fs] mounted '%s'\x1b[0m in %llu ms\n\n",
+                   info.volume_name,
+                   (unsigned long long)dt);
+        }
 
-    io_set_backlight(true, PMU_BL_LEVEL_MAX);
+        puts("\x1b[1;37m/:\x1b[0m");
+        io_fs_ls("/");
+        putc('\n');
+    } else {
+        puts("\x1b[1;31mio_fs_init() failed\x1b[0m");
+    }
 
-    auto bl_on = true;
     btn_wait_release(BTN_POWER);
 
     auto hold_ms = 0u;
     for (;;) {
-        if (btn_pressed(BTN_VOL_UP) && !bl_on) {
-            io_set_backlight(true, PMU_BL_LEVEL_MAX);
-            bl_on = true;
-        } else if (btn_pressed(BTN_VOL_DOWN) && bl_on) {
+        if (btn_pressed(BTN_VOL_UP) && !io_backlight_on()) {
+            io_set_backlight(true, IO_BL_LEVEL_MAX);
+        } else if (btn_pressed(BTN_VOL_DOWN) && io_backlight_on()) {
             io_set_backlight(false, 0u);
-            bl_on = false;
         }
 
-        timer_delay_us(POLL_INTERVAL_US);
+        io_delay_us(POLL_INTERVAL_US);
 
         if (btn_pressed(BTN_POWER)) {
             hold_ms++;
