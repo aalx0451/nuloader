@@ -18,22 +18,47 @@
 
 __aeabi_uidiv:
 __aeabi_uidivmod:
+    cmp     r0, r1
+    blo     .Lless32            @ N < D => D != 0
     cmp     r1, #0
     beq     __aeabi_idiv0
-    cmp     r0, r1
-    blo     .Lless32
     clz     r2, r0
     clz     r3, r1
     sub     r3, r3, r2          @ r3 = clz(D) - clz(N)
     lsl     r1, r1, r3
     mov     r2, #0
-.Lloop32:
+    subs    r3, r3, #3          @ >= 4 steps?
+    blo     .Ltail32_div
+.Lloop4_div:
+    cmp     r0, r1
+    subcs   r0, r0, r1
+    adc     r2, r2, r2
+    lsr     r1, r1, #1
+    cmp     r0, r1
+    subcs   r0, r0, r1
+    adc     r2, r2, r2
+    lsr     r1, r1, #1
+    cmp     r0, r1
+    subcs   r0, r0, r1
+    adc     r2, r2, r2
+    lsr     r1, r1, #1
+    cmp     r0, r1
+    subcs   r0, r0, r1
+    adc     r2, r2, r2
+    lsr     r1, r1, #1
+    subs    r3, r3, #4
+    bhs     .Lloop4_div
+.Ltail32_div:
+    adds    r3, r3, #3          @ remaining steps: 0..2 => 1..3
+    bmi     .Ldone32_div
+.Lloop1_div:
     cmp     r0, r1
     subcs   r0, r0, r1
     adc     r2, r2, r2
     lsr     r1, r1, #1
     subs    r3, r3, #1
-    bpl     .Lloop32
+    bpl     .Lloop1_div
+.Ldone32_div:
     mov     r1, r0              @ r1 = rem
     mov     r0, r2              @ r0 = quot
     bx      lr
@@ -43,18 +68,17 @@ __aeabi_uidivmod:
     bx      lr
 
 __aeabi_uldivmod:
-    orrs    ip, r2, r3
-    beq     __aeabi_idiv0
     cmp     r1, r3
     cmpeq   r0, r2
-    blo     .Lless64
+    blo     .Lless64            @ N < D => D != 0
+    orrs    ip, r2, r3
+    beq     __aeabi_idiv0
+    cmp     r1, #0
+    beq     .Ldiv64_is32        @ N < 2^32 => D < 2^32
     push    {r4, r5, r6, lr}
 
-    /* 64-bit clz */
-    cmp     r1, #0
-    clzne   ip, r1
-    clzeq   ip, r0
-    addeq   ip, ip, #32         @ ip = clz(N)
+    /* 64-bit clz (r1 != 0) */
+    clz     ip, r1              @ ip = clz(N)
     cmp     r3, #0
     clzne   r6, r3
     clzeq   r6, r2
@@ -73,7 +97,9 @@ __aeabi_uldivmod:
 
     mov     r4, #0              @ q_lo
     mov     r5, #0              @ q_hi
-.Lloop64:
+    subs    r6, r6, #1          @ >= 2 steps?
+    blo     .Ltail64_div
+.Lloop64_div:
     subs    lr, r0, r2
     sbcs    ip, r1, r3
     movcs   r0, lr
@@ -82,14 +108,41 @@ __aeabi_uldivmod:
     adc     r5, r5, r5
     lsrs    r3, r3, #1
     rrx     r2, r2
-    subs    r6, r6, #1
-    bpl     .Lloop64
 
+    subs    lr, r0, r2
+    sbcs    ip, r1, r3
+    movcs   r0, lr
+    movcs   r1, ip
+    adcs    r4, r4, r4
+    adc     r5, r5, r5
+    lsrs    r3, r3, #1
+    rrx     r2, r2
+
+    subs    r6, r6, #2
+    bhs     .Lloop64_div
+.Ltail64_div:
+    tst     r6, #1
+    beq     .Ldone64_div
+    subs    lr, r0, r2
+    sbcs    ip, r1, r3
+    movcs   r0, lr
+    movcs   r1, ip
+    adcs    r4, r4, r4
+    adc     r5, r5, r5
+.Ldone64_div:
     mov     r2, r0              @ rem_lo
     mov     r3, r1              @ rem_hi
     mov     r0, r4              @ quot_lo
     mov     r1, r5              @ quot_hi
     pop     {r4, r5, r6, pc}
+.Ldiv64_is32:
+    push    {r4, lr}            @ keep 8B stack alignment
+    mov     r1, r2
+    bl      __aeabi_uidivmod
+    mov     r2, r1              @ rem_lo
+    mov     r1, #0              @ quot_hi
+    mov     r3, #0              @ rem_hi
+    pop     {r4, pc}
 .Lless64:
     mov     r2, r0
     mov     r3, r1
