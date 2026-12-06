@@ -5,8 +5,11 @@ ENTRY(_start)
 SECTIONS {
     . = 0x9ee00000;
 
+    __image_start = .;
+
     .text : {
         KEEP(*(.text.entry))
+        KEEP(*(.text.trampoline))
         *(.text*)
     }
 
