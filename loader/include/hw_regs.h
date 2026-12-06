@@ -193,3 +193,61 @@ constexpr uint32_t MIPI_REG_PKTHDR = 0x34u;
 constexpr uint32_t MIPI_REG_FIFO_40 = 0x40u;
 constexpr uint32_t MIPI_REG_FIFO_44 = 0x44u;
 constexpr uint32_t MIPI_REG_PLLCTRL = 0x4cu;
+
+// CDMA & FMI PMGR
+constexpr uint32_t PMGR_CLK_CDMA = 0x1eu;
+constexpr uint32_t PMGR_CLK_FMI = 0x25u;
+constexpr uint32_t PMGR_PS_CDMA = 0x1eu;
+constexpr uint32_t PMGR_PS_FMI0 = 0x31u;
+constexpr uint32_t PMGR_PS_FMI0_BCH = 0x32u;
+constexpr uint32_t PMGR_PS_FMI1 = 0x33u;
+constexpr uint32_t PMGR_PS_FMI1_BCH = 0x34u;
+
+// CDMA
+constexpr uintptr_t CDMA_BASE = 0x3700'0000u;
+constexpr uint32_t CDMA_REG_CLK_EN = 0x00u;
+constexpr uint32_t CDMA_CH_STRIDE = 0x1000u;
+constexpr uint32_t CDMA_CH_CSR = 0x00u;
+constexpr uint32_t CDMA_CH_CFG = 0x04u;
+constexpr uint32_t CDMA_CH_FIFO = 0x08u;
+constexpr uint32_t CDMA_CH_CNT = 0x0cu;
+constexpr uint32_t CDMA_CH_DESC = 0x14u;
+
+// FMI
+constexpr uintptr_t FMI0_BASE = 0x3120'0000u;
+constexpr uintptr_t FMI1_BASE = 0x3130'0000u;
+constexpr uint32_t FMI_FMC_OFF = 0x0004'0000u;
+constexpr uint32_t FMI_ECC_OFF = 0x0008'0000u;
+constexpr uint32_t FMI_CMD_OFF = 0x000c'0000u;
+
+constexpr uint32_t FMI_REG_CONFIG = 0x00u;
+constexpr uint32_t FMI_REG_CONTROL = 0x04u;
+constexpr uint32_t FMI_REG_STATUS = 0x08u;
+constexpr uint32_t FMI_REG_INT_PEND = 0x0cu;
+constexpr uint32_t FMI_REG_INT_EN = 0x10u;
+constexpr uint32_t FMI_REG_DATA_BUF = 0x14u;
+constexpr uint32_t FMI_REG_META_FIFO = 0x18u;
+constexpr uint32_t FMI_REG_DEBUG0 = 0x1cu;
+constexpr uint32_t FMI_REG_HW_VERSION = 0x30u;
+constexpr uint32_t FMI_REG_DATA_SIZE = 0x34u;
+
+constexpr uint32_t FMC_REG_ON = 0x00u;
+constexpr uint32_t FMC_REG_IF_CTRL = 0x08u;
+constexpr uint32_t FMC_REG_CE_CTRL = 0x0cu;
+constexpr uint32_t FMC_REG_RW_CTRL = 0x10u;
+constexpr uint32_t FMC_REG_CMD = 0x14u;
+constexpr uint32_t FMC_REG_ADDR0 = 0x18u;
+constexpr uint32_t FMC_REG_ADDR1 = 0x1cu;
+constexpr uint32_t FMC_REG_ADDRNUM = 0x20u;
+constexpr uint32_t FMC_REG_DATANUM = 0x24u;
+constexpr uint32_t FMC_REG_INT_MASK = 0x40u;
+constexpr uint32_t FMC_REG_STATUS = 0x44u;
+constexpr uint32_t FMC_REG_NAND_STAT = 0x48u;
+constexpr uint32_t FMC_REG_RBB_CONFIG = 0x4cu;
+
+constexpr uint32_t ECC_REG_CON0 = 0x04u;
+constexpr uint32_t ECC_REG_CON1 = 0x08u;
+constexpr uint32_t ECC_REG_RESULT = 0x0cu;
+constexpr uint32_t ECC_REG_PND = 0x10u;
+constexpr uint32_t ECC_REG_MASK = 0x14u;
+constexpr uint32_t ECC_REG_FIFO_PTR = 0x2cu;

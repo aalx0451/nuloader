@@ -1,0 +1,2032 @@
+#include <fs.h>
+#include <hw_regs.h>
+#include <mmio.h>
+#include <pmgr.h>
+#include <timer.h>
+
+#include <stddefer.h>
+
+constexpr uint32_t NAND_NUM_BUSES = 2u;
+constexpr uint32_t NAND_CES_PER_BUS = 4u;
+constexpr uint32_t NAND_NUM_CES = 8u;
+constexpr uint32_t NAND_BANKS_PER_CE = 2u;
+constexpr uint32_t NAND_NUM_BANKS = NAND_NUM_CES * NAND_BANKS_PER_CE;
+constexpr uint32_t NAND_BLOCKS_PER_CE = 4096u;
+constexpr uint32_t NAND_PAGES_PER_BLOCK = 256u;
+constexpr uint32_t NAND_PAGE_BYTES = 8192u;
+constexpr uint32_t NAND_PAGE_WORDS = NAND_PAGE_BYTES / 4u;
+constexpr uint32_t NAND_VALID_META_BYTES = 10u;
+constexpr uint32_t NAND_BOOTPAGE_BYTES = 1536u;
+constexpr uint32_t NAND_TIMEOUT_US = 200'000u;
+
+constexpr uint32_t NAND_IF_CTRL_NORMAL = 0x0002'3121u;
+constexpr uint32_t NAND_FMI_CFG_NORMAL = 0x0000'00f5u;
+constexpr uint32_t NAND_FMI_SIZE_NORMAL = 0x1454'0008u;
+constexpr uint32_t NAND_ECC_CON1_NORMAL = 0x801e'0f00u;
+
+constexpr uint32_t NAND_FMI_CFG_BOOTPAGE = 0x0000'00f0u;
+constexpr uint32_t NAND_FMI_SIZE_BOOT = 0x0002'0001u;
+constexpr uint32_t NAND_ECC_CON1_BOOT = 0x001e'0000u;
+
+constexpr uint32_t FMI_READ_OK = 0u;
+constexpr uint32_t FMI_READ_BLANK = 1u;
+constexpr uint32_t FMI_READ_ERR = 2u;
+
+constexpr uint32_t VFL_PAGES_PER_VB = NAND_PAGES_PER_BLOCK * NAND_NUM_BANKS;
+constexpr uint32_t MAX_VBS = 4096u;
+constexpr uint32_t MAX_INDEX_PAGES = 4096u;
+constexpr uint32_t YAFTL_OV_CAP = 16384u;
+constexpr uint32_t IDX_CACHE_SLOTS = 4u;
+constexpr uint32_t LPN_CACHE_SLOTS = 8u;
+constexpr uint32_t LWVM_MAX_CHUNKS = 1024u;
+constexpr uint32_t HFS_MAX_EXTENTS = 8u;
+constexpr uint32_t HFS_SYMLINK_MAX_DEPTH = 8u;
+
+static constexpr uint8_t LWVM_V2_UUID[16] = {
+    0x6au,
+    0x90u,
+    0x88u,
+    0xcfu,
+    0x8au,
+    0xfdu,
+    0x63u,
+    0x0au,
+    0xe3u,
+    0x51u,
+    0xe2u,
+    0x48u,
+    0x87u,
+    0xe0u,
+    0xb9u,
+    0x8bu,
+};
+
+typedef enum : uint32_t {
+    DATA_AES_DEF_CBC_LBA = 0u,
+    DATA_AES_DEF_CBC_PPN = 1u,
+    DATA_AES_DEF_ECB = 2u,
+    DATA_AES_WHT_CBC_LBA = 3u,
+    DATA_AES_WHT_CBC_PPN = 4u,
+    DATA_AES_WHT_ECB = 5u,
+    DATA_AES_RAW = 6u,
+    DATA_AES_COUNT = 7u,
+} data_aes_mode_t;
+
+typedef union {
+    uint32_t w[NAND_PAGE_WORDS];
+    uint8_t b[NAND_PAGE_BYTES];
+} page_buf_t;
+
+typedef struct {
+    uint32_t next_phys;
+    uint32_t ctrl;
+    uint32_t buf_phys;
+    uint32_t len;
+    uint32_t pad[4];
+} cdma_desc_t;
+
+typedef struct {
+    uint32_t vb;
+    uint32_t age;
+} vb_scan_t;
+
+typedef struct {
+    uint64_t size;
+    fs_extent_t extents[HFS_MAX_EXTENTS];
+    uint32_t id;
+    uint32_t valence;
+    uint32_t total_blocks;
+    fs_entry_type_t type;
+    uint16_t mode;
+    uint16_t pad;
+    uint32_t pad2;
+} hfs_entry_t;
+
+typedef struct {
+    hfs_entry_t fork;
+    uint32_t root_node;
+    uint32_t node_size;
+    uint32_t cached_node;
+    uint32_t pad;
+    uint8_t buf[NAND_PAGE_BYTES];
+} hfs_btree_t;
+
+typedef struct {
+    const char *name;
+    uint32_t pid;
+    uint32_t len;
+} hfs_cat_key_t;
+
+typedef struct {
+    uint32_t file_id;
+    uint32_t file_blk;
+} hfs_ext_key_t;
+
+alignas(64) static page_buf_t g_scratch[2];
+alignas(64) static const page_buf_t g_zero_page = {.w = {0u}};
+alignas(64) static uint8_t g_meta_buf[16];
+alignas(32) static cdma_desc_t g_cdma_rings[2][2];
+
+alignas(64) static page_buf_t g_idx_cache_data[IDX_CACHE_SLOTS];
+static uint32_t g_idx_cache_no[IDX_CACHE_SLOTS];
+static uint32_t g_idx_cache_age[IDX_CACHE_SLOTS];
+static uint32_t g_idx_cache_lru[IDX_CACHE_SLOTS];
+static uint32_t g_idx_lru_clock;
+
+alignas(64) static page_buf_t g_lpn_cache_data[LPN_CACHE_SLOTS];
+static uint32_t g_lpn_cache_lpn[LPN_CACHE_SLOTS];
+static uint32_t g_lpn_cache_lru[LPN_CACHE_SLOTS];
+static uint32_t g_lpn_lru_clock;
+
+static uint8_t g_aes_sbox[256];
+static uint8_t g_aes_inv_sbox[256];
+static uint32_t g_aes_td0[256];
+static uint32_t g_aes_drk_whiten[44];
+static uint32_t g_aes_drk_default[44];
+static int32_t g_data_aes_mode = -1;
+
+static uint32_t g_whiten_tbl[256];
+static bool g_ce_split_mode;
+
+static uint8_t g_ptab[NAND_BOOTPAGE_BYTES];
+static uint32_t g_fsys_blk_off;
+static uint32_t g_fsys_blk_depth;
+static uint32_t g_fsys_width = NAND_NUM_CES;
+static uint16_t g_ptab_spare_cnt;
+static uint16_t g_ptab_subst_cnt;
+static bool g_has_cemetery;
+
+static uint8_t g_vfl_cxt[NAND_NUM_CES][2048];
+static uint32_t g_vfl_data_vbs;
+static uint32_t g_vfl_good_blks_per_plane;
+
+static uint32_t g_yaftl_max_lpn;
+static uint32_t g_yaftl_found_idx_pages;
+static uint32_t g_yaftl_open_vbs;
+static uint32_t g_toc_vpn[MAX_INDEX_PAGES];
+static uint32_t g_toc_age[MAX_INDEX_PAGES];
+static uint16_t g_data_vb_list[MAX_VBS];
+static uint32_t g_ov_lpn[YAFTL_OV_CAP];
+static uint32_t g_ov_vpn[YAFTL_OV_CAP];
+static uint32_t g_ov_age[YAFTL_OV_CAP];
+static uint32_t g_ov_cnt;
+
+static uint64_t g_lwvm_part_size;
+static uint32_t g_lwvm_chunk_bits = 26u;
+static uint16_t g_lwvm_part_chunks[LWVM_MAX_CHUNKS];
+static uint32_t g_lwvm_num_part_chunks;
+
+static uint32_t g_hfs_block_size = 8192u;
+static uint8_t g_hfs_key_cmp = 0xcfu;
+static hfs_btree_t g_hfs_ext;
+static hfs_btree_t g_hfs_cat;
+static char g_hfs_vol_name[64];
+static char g_path_work[512];
+static bool g_fs_ready;
+
+static void mem_zero(void *dst, uint32_t len)
+{
+    uint8_t *p = (uint8_t *)dst;
+    for (uint32_t i = 0u; i < len; i++)
+        p[i] = 0u;
+}
+
+static void mem_copy(void *dst, const void *src, uint32_t len)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (uint32_t i = 0u; i < len; i++)
+        d[i] = s[i];
+}
+
+static bool mem_eq(const void *a, const void *b, uint32_t len)
+{
+    const uint8_t *pa = (const uint8_t *)a;
+    const uint8_t *pb = (const uint8_t *)b;
+    for (uint32_t i = 0u; i < len; i++) {
+        if (pa[i] != pb[i])
+            return false;
+    }
+    return true;
+}
+
+static uint32_t str_len(const char *s)
+{
+    uint32_t n = 0u;
+    while (s[n] != '\0')
+        n++;
+    return n;
+}
+
+static inline uint16_t read_le16(const uint8_t *p)
+{
+    return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
+}
+
+static inline uint32_t read_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline void write_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static inline uint64_t read_le64(const uint8_t *p)
+{
+    return (uint64_t)read_le32(p) | ((uint64_t)read_le32(p + 4u) << 32);
+}
+
+static inline uint16_t read_be16(const uint8_t *p)
+{
+    return (uint16_t)(((uint32_t)p[0] << 8) | (uint32_t)p[1]);
+}
+
+static inline uint32_t read_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static inline uint64_t read_be64(const uint8_t *p)
+{
+    return ((uint64_t)read_be32(p) << 32) | (uint64_t)read_be32(p + 4u);
+}
+
+static uint16_t fletcher16(const uint8_t *data, uint32_t len)
+{
+    uint32_t c0 = 0xffu, c1 = 0xffu;
+    for (uint32_t i = 0u; i < len; i++) {
+        c0 = (c0 + data[i]) % 255u;
+        c1 = (c1 + c0) % 255u;
+    }
+    return (uint16_t)(c0 | (c1 << 8));
+}
+
+// fast aes-128
+static inline uint8_t gf_xtime(uint8_t x)
+{
+    return (uint8_t)(((uint32_t)x << 1) ^ ((x & 0x80u) ? 0x1bu : 0x00u));
+}
+
+static inline uint8_t rotl8(uint8_t x, uint32_t s)
+{
+    return (uint8_t)(((uint32_t)x << s) | ((uint32_t)x >> (8u - s)));
+}
+
+static inline uint32_t rotl32(uint32_t x, uint32_t n) { return (x << n) | (x >> (32u - n)); }
+
+static uint32_t inv_mix_col_word(uint32_t w)
+{
+    uint8_t a0 = (uint8_t)w, a1 = (uint8_t)(w >> 8), a2 = (uint8_t)(w >> 16),
+            a3 = (uint8_t)(w >> 24);
+    uint8_t u = gf_xtime(gf_xtime(a0 ^ a2));
+    uint8_t v = gf_xtime(gf_xtime(a1 ^ a3));
+    a0 ^= u;
+    a1 ^= v;
+    a2 ^= u;
+    a3 ^= v;
+    uint8_t tm = a0 ^ a1 ^ a2 ^ a3;
+    return (uint32_t)(a0 ^ tm ^ gf_xtime(a0 ^ a1)) |
+           ((uint32_t)(a1 ^ tm ^ gf_xtime(a1 ^ a2)) << 8) |
+           ((uint32_t)(a2 ^ tm ^ gf_xtime(a2 ^ a3)) << 16) |
+           ((uint32_t)(a3 ^ tm ^ gf_xtime(a3 ^ a0)) << 24);
+}
+
+static void aes_expand_dec_key(const uint8_t key[16], uint32_t drk[44])
+{
+    for (uint32_t i = 0u; i < 4u; i++)
+        drk[i] = read_le32(key + i * 4u);
+    uint32_t rcon = 1u;
+    for (uint32_t i = 4u; i < 44u; i++) {
+        uint32_t t = drk[i - 1u];
+        if ((i & 3u) == 0u) {
+            t = ((uint32_t)g_aes_sbox[(t >> 8) & 0xffu]) |
+                ((uint32_t)g_aes_sbox[(t >> 16) & 0xffu] << 8) |
+                ((uint32_t)g_aes_sbox[t >> 24] << 16) | ((uint32_t)g_aes_sbox[t & 0xffu] << 24);
+            t ^= rcon;
+            rcon = gf_xtime((uint8_t)rcon);
+        }
+        drk[i] = drk[i - 4u] ^ t;
+    }
+    for (uint32_t i = 4u; i < 40u; i++)
+        drk[i] = inv_mix_col_word(drk[i]);
+}
+
+static void aes_init(void)
+{
+    static constexpr uint8_t NAND_WHITENING_KEY[16] = {
+        0x92u,
+        0xa7u,
+        0x42u,
+        0xabu,
+        0x08u,
+        0xc9u,
+        0x69u,
+        0xbfu,
+        0x00u,
+        0x6cu,
+        0x94u,
+        0x12u,
+        0xd3u,
+        0xccu,
+        0x79u,
+        0xa5u,
+    };
+    static constexpr uint8_t NAND_DEFAULT_KEY[16] = {
+        0xf6u,
+        0x5du,
+        0xaeu,
+        0x95u,
+        0x0eu,
+        0x90u,
+        0x6cu,
+        0x42u,
+        0xb2u,
+        0x54u,
+        0xccu,
+        0x58u,
+        0xfcu,
+        0x78u,
+        0xeeu,
+        0xceu,
+    };
+
+    uint8_t p = 1u, q = 1u;
+    g_aes_sbox[0] = 0x63u;
+    g_aes_inv_sbox[0x63u] = 0u;
+    for (;;) {
+        p = (uint8_t)(p ^ gf_xtime(p));
+        q = (uint8_t)(q ^ (uint8_t)(q << 1));
+        q = (uint8_t)(q ^ (uint8_t)(q << 2));
+        q = (uint8_t)(q ^ (uint8_t)(q << 4));
+        if (q & 0x80u)
+            q ^= 0x09u;
+        uint8_t s = (uint8_t)((uint32_t)q ^ rotl8(q, 1u) ^ rotl8(q, 2u) ^ rotl8(q, 3u) ^
+                              rotl8(q, 4u) ^ 0x63u);
+        g_aes_sbox[p] = s;
+        g_aes_inv_sbox[s] = p;
+        if (p == 1u)
+            break;
+    }
+    for (uint32_t i = 0u; i < 256u; i++)
+        g_aes_td0[i] = inv_mix_col_word(g_aes_inv_sbox[i]);
+
+    aes_expand_dec_key(NAND_WHITENING_KEY, g_aes_drk_whiten);
+    aes_expand_dec_key(NAND_DEFAULT_KEY, g_aes_drk_default);
+}
+
+static void aes128_dec_block_words(const uint32_t in[4], uint32_t out[4], const uint32_t drk[44])
+{
+    uint32_t s[4] = {in[0] ^ drk[40], in[1] ^ drk[41], in[2] ^ drk[42], in[3] ^ drk[43]};
+    for (uint32_t r = 9u; r >= 1u; r--) {
+        uint32_t t[4];
+        for (uint32_t i = 0u; i < 4u; i++) {
+            t[i] = g_aes_td0[s[i] & 0xffu] ^
+                   rotl32(g_aes_td0[(s[(i + 3u) & 3u] >> 8) & 0xffu], 8u) ^
+                   rotl32(g_aes_td0[(s[(i + 2u) & 3u] >> 16) & 0xffu], 16u) ^
+                   rotl32(g_aes_td0[s[(i + 1u) & 3u] >> 24], 24u) ^ drk[r * 4u + i];
+        }
+        for (uint32_t i = 0u; i < 4u; i++)
+            s[i] = t[i];
+    }
+    for (uint32_t i = 0u; i < 4u; i++) {
+        out[i] = ((uint32_t)g_aes_inv_sbox[s[i] & 0xffu] |
+                  ((uint32_t)g_aes_inv_sbox[(s[(i + 3u) & 3u] >> 8) & 0xffu] << 8) |
+                  ((uint32_t)g_aes_inv_sbox[(s[(i + 2u) & 3u] >> 16) & 0xffu] << 16) |
+                  ((uint32_t)g_aes_inv_sbox[s[(i + 1u) & 3u] >> 24] << 24)) ^
+                 drk[i];
+    }
+}
+
+static void make_iv_words(uint32_t seed, uint32_t iv[4])
+{
+    for (uint32_t i = 0u; i < 4u; i++) {
+        seed = (seed & 1u) ? ((seed >> 1) ^ 0x8000'0061u) : (seed >> 1);
+        iv[i] = seed;
+    }
+}
+
+static void aes128_dec_words(uint32_t *words,
+                             uint32_t num_words,
+                             const uint32_t iv[4],
+                             const uint32_t drk[44])
+{
+    uint32_t prev[4] = {};
+    if (iv != nullptr) {
+        for (uint32_t j = 0u; j < 4u; j++)
+            prev[j] = iv[j];
+    }
+    for (uint32_t i = 0u; i < num_words; i += 4u) {
+        uint32_t cur[4] = {words[i], words[i + 1u], words[i + 2u], words[i + 3u]};
+        aes128_dec_block_words(cur, words + i, drk);
+        if (iv != nullptr) {
+            for (uint32_t j = 0u; j < 4u; j++) {
+                words[i + j] ^= prev[j];
+                prev[j] = cur[j];
+            }
+        }
+    }
+}
+
+static void decrypt_data_words(uint32_t *words,
+                               uint32_t num_words,
+                               uint32_t nand_page,
+                               uint32_t lpn,
+                               data_aes_mode_t mode)
+{
+    if (mode >= DATA_AES_RAW)
+        return;
+    const uint32_t *drk = (mode >= DATA_AES_WHT_CBC_LBA) ? g_aes_drk_whiten : g_aes_drk_default;
+    uint32_t sub = (uint32_t)mode % 3u;
+    uint32_t iv[4];
+    if (sub != 2u)
+        make_iv_words(sub == 0u ? lpn : nand_page, iv);
+    aes128_dec_words(words, num_words, (sub != 2u) ? iv : nullptr, drk);
+}
+
+// fmi, cdma
+static inline uintptr_t fmi_base(uint32_t bus) { return (bus == 0u) ? FMI0_BASE : FMI1_BASE; }
+
+static void fmi_ce_map(uint32_t ce, uint32_t *out_bus, uint32_t *out_pin)
+{
+    *out_bus = g_ce_split_mode ? (ce >> 2) : (ce & 1u);
+    *out_pin = g_ce_split_mode ? (ce & 3u) : (ce >> 1);
+}
+
+static void whiten_meta_init(void)
+{
+    uint32_t s = 0x50f4'546au;
+    for (uint32_t i = 0u; i < 256u; i++) {
+        for (uint32_t j = 0u; j < 763u; j++)
+            s = s * 1664525u + 1013904223u;
+        g_whiten_tbl[i] = s;
+    }
+}
+
+static void cdma_start_rx(uintptr_t fmi, uint32_t bus, bool is_data, void *buf, uint32_t len)
+{
+    uint32_t req_id = bus * 2u + (is_data ? 0u : 1u);
+    uint32_t dma_ch = 5u + req_id;
+    uintptr_t ch_base = CDMA_BASE + (uintptr_t)dma_ch * CDMA_CH_STRIDE;
+    cdma_desc_t *ring = g_cdma_rings[is_data ? 0u : 1u];
+
+    mem_zero(ring, (uint32_t)sizeof(g_cdma_rings[0]));
+    ring[0].next_phys = (uint32_t)(uintptr_t)&ring[1];
+    ring[0].ctrl = 0x0200'0103u;
+    ring[0].buf_phys = (uint32_t)(uintptr_t)buf;
+    ring[0].len = len;
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    mmio_write32(CDMA_BASE + CDMA_REG_CLK_EN, 1u << dma_ch);
+    mmio_write32(ch_base + CDMA_CH_CSR, 2u);
+    timer_delay_us(1u);
+
+    mmio_write32(ch_base + CDMA_CH_CFG, ((req_id & 0x3fu) << 16) | (is_data ? 0x38u : 0x00u));
+    mmio_write32(ch_base + CDMA_CH_FIFO,
+                 (uint32_t)(fmi + (is_data ? FMI_REG_DATA_BUF : FMI_REG_META_FIFO)));
+    mmio_write32(ch_base + CDMA_CH_CNT, len);
+    mmio_write32(ch_base + CDMA_CH_DESC, (uint32_t)(uintptr_t)&ring[0]);
+    mmio_write32(ch_base + CDMA_CH_CSR, 0x021c'0009u);
+}
+
+static bool cdma_wait(uint32_t dma_ch)
+{
+    uintptr_t ch_base = CDMA_BASE + (uintptr_t)dma_ch * CDMA_CH_STRIDE;
+    for (auto t = timer_timeout_start_us(NAND_TIMEOUT_US); !timer_timeout_expired(t);) {
+        uint32_t csr = mmio_read32(ch_base + CDMA_CH_CSR);
+        if (csr & 0x0004'0000u)
+            return false;
+        if (csr & 0x0008'0000u) {
+            mmio_write32(ch_base + CDMA_CH_CSR, 0x0008'0000u);
+            if (mmio_read32(ch_base + CDMA_CH_CNT) == 0u) {
+                __asm__ volatile("dsb sy" ::: "memory");
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool mmio_wait_ack(uintptr_t reg, uint32_t mask)
+{
+    for (auto t = timer_timeout_start_us(NAND_TIMEOUT_US); !timer_timeout_expired(t);) {
+        if ((mmio_read32(reg) & mask) == mask) {
+            mmio_write32(reg, mask);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool fmi_wait_fifo(uintptr_t fmi)
+{
+    for (auto t = timer_timeout_start_us(NAND_TIMEOUT_US); !timer_timeout_expired(t);) {
+        if (mmio_read32(fmi + FMI_REG_DEBUG0) & 0x18u)
+            return true;
+    }
+    return false;
+}
+
+static bool ecc_wait_results(uintptr_t ecc, uint32_t count)
+{
+    for (auto t = timer_timeout_start_us(NAND_TIMEOUT_US); !timer_timeout_expired(t);) {
+        if ((mmio_read32(ecc + ECC_REG_FIFO_PTR) & 0x3fu) >= count)
+            return true;
+    }
+    return false;
+}
+
+static void fmi_reset_ctrl(uintptr_t fmi, uint32_t if_ctrl)
+{
+    uintptr_t fmc = fmi + FMI_FMC_OFF;
+    mmio_write32(fmi + FMI_REG_CONTROL, 6u);
+    mmio_write32(fmc + FMC_REG_ON, 1u);
+    mmio_write32(fmc + FMC_REG_IF_CTRL, if_ctrl);
+    mmio_write32(fmc + FMC_REG_CE_CTRL, 0u);
+    mmio_write32(fmc + FMC_REG_INT_MASK, 0u);
+    mmio_write32(fmi + FMI_REG_INT_EN, 0u);
+    mmio_write32(fmc + FMC_REG_STATUS, 0x0031'ffffu);
+    mmio_write32(fmi + FMI_REG_INT_PEND, 0xffff'ffffu);
+}
+
+static bool nand_cmd1(uintptr_t fmc, uint8_t cmd)
+{
+    mmio_write32(fmc + FMC_REG_CMD, (uint32_t)cmd);
+    mmio_write32(fmc + FMC_REG_RW_CTRL, 0x1u);
+    return mmio_wait_ack(fmc + FMC_REG_STATUS, 0x1u);
+}
+
+static bool nand_wait_ready(uintptr_t fmi)
+{
+    uintptr_t fmc = fmi + FMI_FMC_OFF;
+    mmio_write32(fmc + FMC_REG_IF_CTRL, mmio_read32(fmc + FMC_REG_IF_CTRL) & ~0x0010'0000u);
+    mmio_write32(fmc + FMC_REG_RBB_CONFIG, 0x4040u);
+    if (!nand_cmd1(fmc, 0x70u))
+        return false;
+
+    mmio_write32(fmc + FMC_REG_INT_MASK, 0u);
+    mmio_write32(fmi + FMI_REG_INT_EN, 0u);
+    mmio_write32(fmc + FMC_REG_STATUS, 0x0031'ffffu);
+    mmio_write32(fmi + FMI_REG_INT_PEND, 0xfu);
+    mmio_write32(fmc + FMC_REG_DATANUM, 0u);
+    mmio_write32(fmc + FMC_REG_RW_CTRL, 0x50u);
+
+    bool ready = mmio_wait_ack(fmc + FMC_REG_STATUS, 0x20u);
+    mmio_write32(fmc + FMC_REG_RW_CTRL, 0u);
+    return ready && nand_cmd1(fmc, 0x00u);
+}
+
+static bool nand_send_read_addr(uintptr_t fmc, uint32_t nand_page)
+{
+    mmio_write32(fmc + FMC_REG_ADDR0, (nand_page & 0xffffu) << 16);
+    mmio_write32(fmc + FMC_REG_ADDR1, (nand_page >> 16) & 0xffu);
+    mmio_write32(fmc + FMC_REG_ADDRNUM, 4u);
+    mmio_write32(fmc + FMC_REG_CMD, 0x3000u);
+    mmio_write32(fmc + FMC_REG_RW_CTRL, 0xbu);
+    return mmio_wait_ack(fmc + FMC_REG_STATUS, 0xbu);
+}
+
+static bool fmi_reset_ce(uint32_t bus, uint32_t pin)
+{
+    uintptr_t fmc = fmi_base(bus) + FMI_FMC_OFF;
+    mmio_write32(fmc + FMC_REG_CE_CTRL, 1u << pin);
+    defer mmio_write32(fmc + FMC_REG_CE_CTRL, 0u);
+    return nand_cmd1(fmc, 0xffu);
+}
+
+static bool fmi_read_id(uint32_t bus, uint32_t pin, uint8_t id_out[8])
+{
+    uintptr_t fmi = fmi_base(bus), fmc = fmi + FMI_FMC_OFF;
+    defer fmi_reset_ctrl(fmi, 0xf0ffu);
+
+    mmio_write32(fmc + FMC_REG_CE_CTRL, 1u << pin);
+    mmio_write32(fmc + FMC_REG_CMD, 0x90u);
+    mmio_write32(fmc + FMC_REG_ADDR0, 0u);
+    mmio_write32(fmc + FMC_REG_ADDRNUM, 0u);
+    mmio_write32(fmc + FMC_REG_RW_CTRL, 0x9u);
+    if (!mmio_wait_ack(fmc + FMC_REG_STATUS, 0x9u))
+        return false;
+
+    mmio_write32(fmi + FMI_REG_CONFIG, 0u);
+    mmio_write32(fmi + FMI_REG_DATA_SIZE, 0x801u);
+    mmio_write32(fmi + FMI_REG_INT_PEND, 0xfu);
+    mmio_write32(fmi + FMI_REG_CONTROL, 3u);
+    if (!mmio_wait_ack(fmi + FMI_REG_INT_PEND, 2u) || !fmi_wait_fifo(fmi))
+        return false;
+
+    write_le32(id_out + 0u, mmio_read32(fmi + FMI_REG_DATA_BUF));
+    write_le32(id_out + 4u, mmio_read32(fmi + FMI_REG_DATA_BUF));
+    return true;
+}
+
+static bool fmi_read_bootpage_pio(uint32_t ce, uint32_t nand_page, uint8_t *out_1536)
+{
+    uint32_t bus = 0u, pin = 0u;
+    fmi_ce_map(ce, &bus, &pin);
+    uintptr_t fmi = fmi_base(bus), fmc = fmi + FMI_FMC_OFF, ecc = fmi + FMI_ECC_OFF;
+
+    fmi_reset_ctrl(fmi, NAND_IF_CTRL_NORMAL);
+    defer fmi_reset_ctrl(fmi, NAND_IF_CTRL_NORMAL);
+
+    mmio_write32(ecc + ECC_REG_RESULT, 1u);
+    mmio_write32(ecc + ECC_REG_PND, 0x3ffu);
+    mmio_write32(fmc + FMC_REG_CE_CTRL, 1u << pin);
+    if (!nand_send_read_addr(fmc, nand_page) || !nand_wait_ready(fmi))
+        return false;
+
+    mmio_write32(ecc + ECC_REG_CON1, NAND_ECC_CON1_BOOT);
+    mmio_write32(fmi + FMI_REG_CONFIG, NAND_FMI_CFG_BOOTPAGE);
+    mmio_write32(fmi + FMI_REG_DATA_SIZE, NAND_FMI_SIZE_BOOT);
+
+    for (uint32_t sec = 0u; sec < 3u; sec++) {
+        mmio_write32(fmi + FMI_REG_INT_PEND, 0xffff'ffffu);
+        mmio_write32(fmi + FMI_REG_CONTROL, 3u);
+        if (!mmio_wait_ack(fmi + FMI_REG_INT_PEND, 2u) || !fmi_wait_fifo(fmi))
+            return false;
+        uint8_t *dst = out_1536 + sec * 512u;
+        for (uint32_t w = 0u; w < 128u; w++) {
+            write_le32(dst + w * 4u, mmio_read32(fmi + FMI_REG_DATA_BUF));
+        }
+    }
+
+    bool ok = ecc_wait_results(ecc, 3u);
+    if (ok) {
+        for (uint32_t sec = 0u; sec < 3u; sec++) {
+            if (mmio_read32(ecc + ECC_REG_RESULT) & 0x07u)
+                ok = false;
+        }
+    }
+    return ok;
+}
+
+static uint32_t fmi_read_sectors_raw(uint32_t ce,
+                                     uint32_t nand_page,
+                                     uint32_t sectors,
+                                     uint8_t *data_out,
+                                     uint8_t *meta_out)
+{
+    uint32_t bus = 0u, pin = 0u;
+    fmi_ce_map(ce, &bus, &pin);
+    uintptr_t fmi = fmi_base(bus), fmc = fmi + FMI_FMC_OFF, ecc = fmi + FMI_ECC_OFF;
+
+    fmi_reset_ctrl(fmi, NAND_IF_CTRL_NORMAL);
+    defer fmi_reset_ctrl(fmi, NAND_IF_CTRL_NORMAL);
+
+    mmio_write32(ecc + ECC_REG_RESULT, 1u);
+    mmio_write32(ecc + ECC_REG_PND, 0x3ffu);
+    mmio_write32(fmc + FMC_REG_CE_CTRL, 1u << pin);
+    if (!nand_send_read_addr(fmc, nand_page) || !nand_wait_ready(fmi))
+        return FMI_READ_ERR;
+
+    mmio_write32(fmc + FMC_REG_STATUS, 0x0031'ffffu);
+    mmio_write32(fmi + FMI_REG_INT_PEND, 0xffff'ffffu);
+    mmio_write32(fmi + FMI_REG_CONFIG, NAND_FMI_CFG_NORMAL);
+    mmio_write32(fmi + FMI_REG_DATA_SIZE, (NAND_FMI_SIZE_NORMAL & ~0xffu) | sectors);
+    mmio_write32(ecc + ECC_REG_CON1, NAND_ECC_CON1_NORMAL);
+    mmio_write32(fmi + FMI_REG_CONTROL, 3u);
+
+    cdma_start_rx(fmi, bus, true, data_out, sectors * 1024u);
+    cdma_start_rx(fmi, bus, false, meta_out, NAND_VALID_META_BYTES);
+
+    uint32_t dma_d = 5u + bus * 2u;
+    uint32_t dma_m = dma_d + 1u;
+    bool ok_d = cdma_wait(dma_d);
+    bool ok_m = cdma_wait(dma_m);
+    bool ok_fmi = mmio_wait_ack(fmi + FMI_REG_INT_PEND, 2u);
+    bool ok_ecc = ecc_wait_results(ecc, sectors);
+
+    uint32_t blank_cnt = 0u, uecc_cnt = 0u;
+    if (ok_ecc) {
+        for (uint32_t s = 0u; s < sectors; s++) {
+            uint32_t r = mmio_read32(ecc + ECC_REG_RESULT);
+            if ((r & 2u) && ((r >> 8) & 0x3fu) <= 2u) {
+                blank_cnt++;
+            } else if (r & 7u) {
+                uecc_cnt++;
+            }
+        }
+    }
+
+    if (!ok_d || !ok_m || !ok_fmi || !ok_ecc) {
+        mmio_write32(CDMA_BASE + (uintptr_t)dma_d * CDMA_CH_STRIDE + CDMA_CH_CSR, 2u);
+        mmio_write32(CDMA_BASE + (uintptr_t)dma_m * CDMA_CH_STRIDE + CDMA_CH_CSR, 2u);
+        return FMI_READ_ERR;
+    }
+    if (blank_cnt == sectors)
+        return FMI_READ_BLANK;
+    if (uecc_cnt != 0u || blank_cnt != 0u)
+        return FMI_READ_ERR;
+
+    for (uint32_t k = 0u; k < 3u; k++) {
+        write_le32(meta_out + k * 4u,
+                   read_le32(meta_out + k * 4u) ^ g_whiten_tbl[(nand_page + k) & 0xffu]);
+    }
+    meta_out[10] = 0xffu;
+    meta_out[11] = 0xffu;
+    return FMI_READ_OK;
+}
+
+static uint32_t fmi_read_sectors_whiten(uint32_t ce,
+                                        uint32_t nand_page,
+                                        uint32_t sectors,
+                                        page_buf_t *data_out,
+                                        uint8_t *meta_out)
+{
+    uint32_t st = fmi_read_sectors_raw(ce, nand_page, sectors, data_out->b, meta_out);
+    if (st == FMI_READ_OK) {
+        decrypt_data_words(
+            data_out->w, (sectors * 1024u) / 4u, nand_page, 0u, DATA_AES_WHT_CBC_PPN);
+    }
+    return st;
+}
+
+static bool h2fmi_hw_init(void)
+{
+    pmgr_ps_enable(PMGR_PS_CDMA);
+    pmgr_ps_enable(PMGR_PS_FMI0);
+    pmgr_ps_enable(PMGR_PS_FMI0_BCH);
+    pmgr_ps_enable(PMGR_PS_FMI1);
+    pmgr_ps_enable(PMGR_PS_FMI1_BCH);
+
+    pmgr_clk_ensure_enabled(PMGR_CLK_CDMA);
+    pmgr_clk_ensure_enabled(PMGR_CLK_FMI);
+
+    pmgr_ps_reset(PMGR_PS_FMI0, 10u);
+    pmgr_ps_reset(PMGR_PS_FMI1, 10u);
+
+    whiten_meta_init();
+    aes_init();
+
+    for (uint32_t bus = 0u; bus < NAND_NUM_BUSES; bus++) {
+        uintptr_t fmi = fmi_base(bus);
+        fmi_reset_ctrl(fmi, 0xf0ffu);
+        mmio_write32(fmi + FMI_ECC_OFF + ECC_REG_MASK, 0u);
+        for (uint32_t pin = 0u; pin < NAND_CES_PER_BUS; pin++)
+            fmi_reset_ce(bus, pin);
+    }
+    timer_delay_us(50'000u);
+
+    uint32_t found = 0u;
+    for (uint32_t bus = 0u; bus < NAND_NUM_BUSES; bus++) {
+        for (uint32_t pin = 0u; pin < NAND_CES_PER_BUS; pin++) {
+            uint8_t id[8] = {};
+            if (fmi_read_id(bus, pin, id) && id[0] != 0x00u && id[0] != 0xffu)
+                found++;
+        }
+        mmio_write32(fmi_base(bus) + FMI_FMC_OFF + FMC_REG_IF_CTRL, NAND_IF_CTRL_NORMAL);
+    }
+    return found == NAND_NUM_CES;
+}
+
+// fpart
+static bool fpart_init(void)
+{
+    bool got = false;
+    for (uint32_t ce = 0u; ce < NAND_NUM_CES && !got; ce++) {
+        for (uint32_t pg = 0u; pg < 2u; pg++) {
+            if (fmi_read_bootpage_pio(ce, pg, g_ptab) && mem_eq(g_ptab, "ndrG", 4u) &&
+                read_le32(g_ptab + 8u) < 2u) {
+                got = true;
+                break;
+            }
+        }
+    }
+    if (!got)
+        return false;
+
+    uint32_t gen = read_le32(g_ptab + 12u);
+    uint32_t flags = read_le32(g_ptab + 0x220u);
+    g_has_cemetery = (gen >= 6u) && (flags & 1u) && (read_le32(g_ptab + 0x224u) == 0xdead'cafeu);
+
+    g_ptab_spare_cnt = 0u;
+    if (read_le32(g_ptab + 0x250u) == 0x7370'4172u &&
+        fletcher16(g_ptab + 0x250u, 0x10au) == read_le16(g_ptab + 0x35au)) {
+        uint16_t cnt = read_le16(g_ptab + 0x254u);
+        if (cnt <= 64u)
+            g_ptab_spare_cnt = cnt;
+    }
+
+    g_ptab_subst_cnt = 0u;
+    if (read_le32(g_ptab + 0x35cu) == 0x7375'6273u &&
+        fletcher16(g_ptab + 0x35cu, 0x4au) == read_le16(g_ptab + 0x3a6u)) {
+        uint16_t cnt = read_le16(g_ptab + 0x360u);
+        if (cnt <= 64u)
+            g_ptab_subst_cnt = cnt;
+    }
+
+    for (uint32_t i = 0u; i < 32u; i++) {
+        const uint8_t *ent = g_ptab + 0x400u + i * 16u;
+        uint32_t tag = read_le32(ent);
+        if (tag == 0x6673'7973u || tag == 0x7379'7366u) {
+            uint32_t p_off = read_le32(ent + 4u);
+            uint32_t p_flg = read_le32(ent + 12u);
+            g_fsys_width = (p_flg & 8u) ? p_off : NAND_NUM_CES;
+            g_fsys_blk_off = (p_flg & 2u) ? p_off : 0u;
+            g_fsys_blk_depth = read_le32(ent + 8u);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void fpart_map_phys_block(uint32_t ce,
+                                 uint32_t phys_blk,
+                                 uint32_t *out_ce,
+                                 uint32_t *out_phys_blk)
+{
+    if (g_has_cemetery && g_ptab_subst_cnt > 0u) {
+        uint32_t lin = phys_blk * g_fsys_width + ce;
+        uint32_t byte_idx = lin >> 3;
+        uint32_t bit_mask = 1u << (lin & 7u);
+        if (byte_idx < 32u && (g_ptab[0x22eu + byte_idx] & bit_mask) != 0u) {
+            uint32_t bit_rank =
+                (uint32_t)__builtin_popcount((uint32_t)g_ptab[0x22eu + byte_idx] & (bit_mask - 1u));
+            for (uint32_t b = 0u; b < byte_idx; b++) {
+                bit_rank += (uint32_t)__builtin_popcount(g_ptab[0x22eu + b]);
+            }
+            if (bit_rank < g_ptab_subst_cnt) {
+                uint8_t sp_idx = g_ptab[0x366u + bit_rank];
+                if (sp_idx < g_ptab_spare_cnt) {
+                    uint32_t e = read_le32(g_ptab + 0x25au + (uint32_t)sp_idx * 4u);
+                    *out_ce = e >> 24;
+                    *out_phys_blk = e & 0x00ff'ffffu;
+                    return;
+                }
+            }
+        }
+    }
+    *out_ce = ce;
+    *out_phys_blk = phys_blk;
+}
+
+// vsvfl
+static bool vfl_cxt_valid(const uint32_t *words)
+{
+    uint32_t sum = 0xaabb'ccddu, xsum = 0xaabb'ccddu;
+    for (uint32_t i = 0u; i < 0x1feu; i++) {
+        sum += words[i];
+        xsum ^= words[i];
+    }
+    return sum == words[0x1feu] && xsum == words[0x1ffu];
+}
+
+static uint32_t vfl_read_cxt(uint32_t ce, uint32_t blk, uint32_t pg)
+{
+    uint32_t pce = 0u, pblk = 0u;
+    fpart_map_phys_block(ce, blk, &pce, &pblk);
+    uint32_t st = fmi_read_sectors_whiten(
+        pce, pblk * NAND_PAGES_PER_BLOCK + pg, 2u, &g_scratch[0], g_meta_buf);
+    return (st == FMI_READ_OK && !vfl_cxt_valid(g_scratch[0].w)) ? FMI_READ_ERR : st;
+}
+
+static bool vsvfl_try_open(void)
+{
+    uint32_t best_age = 0u, best_ce = 0u;
+
+    for (uint32_t ce = 0u; ce < NAND_NUM_CES; ce++) {
+        uint16_t cxt_blks[4] = {};
+        bool found_any = false;
+
+        for (uint32_t blk = g_fsys_blk_off; blk < g_fsys_blk_off + 200u && !found_any; blk++) {
+            for (uint32_t pg = 0u; pg < 8u; pg++) {
+                uint32_t st = vfl_read_cxt(ce, blk, pg);
+                if (st == FMI_READ_OK && g_meta_buf[8] == 0x00u && g_meta_buf[9] == 0x80u) {
+                    for (uint32_t k = 0u; k < 4u; k++)
+                        cxt_blks[k] = read_le16(g_scratch[0].b + 0x68eu + k * 2u);
+                    found_any = true;
+                    break;
+                }
+                if (st == FMI_READ_BLANK)
+                    break;
+            }
+        }
+        if (!found_any)
+            return false;
+
+        uint32_t min_blk_age = 0xffff'ffffu;
+        uint16_t win_blk = 0xffffu;
+        for (uint32_t k = 0u; k < 4u; k++) {
+            uint16_t b = cxt_blks[k];
+            if (b < NAND_BLOCKS_PER_CE && vfl_read_cxt(ce, b, 0u) == FMI_READ_OK) {
+                uint32_t age = g_scratch[0].w[0];
+                if (age != 0u && age <= min_blk_age) {
+                    min_blk_age = age;
+                    win_blk = b;
+                }
+            }
+        }
+        if (win_blk == 0xffffu)
+            return false;
+
+        for (uint32_t pg = 0u; pg < NAND_PAGES_PER_BLOCK; pg += 8u) {
+            if (vfl_read_cxt(ce, win_blk, pg) != FMI_READ_OK)
+                break;
+            mem_copy(g_vfl_cxt[ce], g_scratch[0].b, 2048u);
+        }
+
+        uint32_t ce_age = read_le32(g_vfl_cxt[ce]);
+        if (ce_age >= best_age) {
+            best_age = ce_age;
+            best_ce = ce;
+        }
+    }
+
+    g_vfl_data_vbs = read_le16(g_vfl_cxt[best_ce] + 0x696u);
+    g_vfl_good_blks_per_plane = read_le16(g_vfl_cxt[best_ce] + 0x698u);
+    return g_vfl_data_vbs > 0u;
+}
+
+static bool vsvfl_init(void)
+{
+    g_ce_split_mode = false;
+    if (vsvfl_try_open())
+        return true;
+    g_ce_split_mode = true;
+    return vsvfl_try_open();
+}
+
+static uint32_t vsvfl_remap_block(uint32_t ce, uint32_t t_blk)
+{
+    uint32_t avail_per_plane = g_fsys_blk_depth / NAND_BANKS_PER_CE;
+    if (avail_per_plane <= g_vfl_good_blks_per_plane)
+        return t_blk;
+
+    uint32_t spare_per_plane = avail_per_plane - g_vfl_good_blks_per_plane;
+    uint32_t num_spares = spare_per_plane * NAND_BANKS_PER_CE;
+    if (num_spares > 800u)
+        num_spares = 800u;
+
+    const uint8_t *tbl = g_vfl_cxt[ce] + 0x26u;
+    for (uint32_t i = 0u; i < num_spares; i++) {
+        if (read_le16(tbl + i * 2u) == t_blk) {
+            return (i / spare_per_plane) * avail_per_plane + g_vfl_good_blks_per_plane +
+                   (i % spare_per_plane);
+        }
+    }
+    return t_blk;
+}
+
+static void vsvfl_vpn_to_nand(uint32_t vpn, uint32_t *out_ce, uint32_t *out_nand_page)
+{
+    uint32_t vblk = vpn / VFL_PAGES_PER_VB;
+    uint32_t bank = vpn % NAND_NUM_BANKS;
+    uint32_t ce = bank % NAND_NUM_CES;
+    uint32_t plane = bank / NAND_NUM_CES;
+
+    uint32_t phys_blk = vsvfl_remap_block(ce, (vblk << 1) | plane);
+    uint32_t pce = 0u, pblk = 0u;
+    fpart_map_phys_block(ce, phys_blk, &pce, &pblk);
+
+    *out_ce = pce;
+    *out_nand_page = pblk * NAND_PAGES_PER_BLOCK + ((vpn % VFL_PAGES_PER_VB) / NAND_NUM_BANKS);
+}
+
+static uint32_t vsvfl_read_meta(uint32_t vpn)
+{
+    uint32_t ce = 0u, nand_page = 0u;
+    vsvfl_vpn_to_nand(vpn, &ce, &nand_page);
+    return fmi_read_sectors_raw(ce, nand_page, 1u, g_scratch[0].b, g_meta_buf);
+}
+
+static uint32_t vsvfl_read_whiten_page(uint32_t vpn, page_buf_t *data)
+{
+    uint32_t ce = 0u, nand_page = 0u;
+    vsvfl_vpn_to_nand(vpn, &ce, &nand_page);
+    return fmi_read_sectors_whiten(ce, nand_page, 8u, data, g_meta_buf);
+}
+
+// yaftl
+static void sort_vbs_asc(vb_scan_t *arr, uint32_t count)
+{
+    for (uint32_t i = 1u; i < count; i++) {
+        vb_scan_t key = arr[i];
+        uint32_t j = i;
+        while (j > 0u && arr[j - 1u].age > key.age) {
+            arr[j] = arr[j - 1u];
+            j--;
+        }
+        arr[j] = key;
+    }
+}
+
+static uint32_t yaftl_ov_find(uint32_t lpn)
+{
+    uint32_t slot = (lpn * 2654435761u) & (YAFTL_OV_CAP - 1u);
+    for (uint32_t step = 0u; step < YAFTL_OV_CAP; step++) {
+        if (g_ov_lpn[slot] == lpn || g_ov_lpn[slot] == 0xffff'ffffu)
+            return slot;
+        slot = (slot + 1u) & (YAFTL_OV_CAP - 1u);
+    }
+    return YAFTL_OV_CAP;
+}
+
+static void yaftl_ov_put(uint32_t lpn, uint32_t vpn, uint32_t age)
+{
+    uint32_t s = yaftl_ov_find(lpn);
+    if (s >= YAFTL_OV_CAP)
+        return;
+    if (g_ov_lpn[s] == 0xffff'ffffu) {
+        if (g_ov_cnt >= (YAFTL_OV_CAP * 3u) / 4u)
+            return;
+        g_ov_lpn[s] = lpn;
+        g_ov_cnt++;
+    } else if (age < g_ov_age[s]) {
+        return;
+    }
+    g_ov_vpn[s] = vpn;
+    g_ov_age[s] = age;
+}
+
+static void yaftl_toc_update(uint32_t idx_no, uint32_t vpn, uint32_t age)
+{
+    if (idx_no < MAX_INDEX_PAGES && age >= g_toc_age[idx_no]) {
+        if (g_toc_vpn[idx_no] == 0xffff'ffffu)
+            g_yaftl_found_idx_pages++;
+        g_toc_vpn[idx_no] = vpn;
+        g_toc_age[idx_no] = age;
+    }
+}
+
+static bool yaftl_read_btoc(uint32_t btoc_vpn, uint32_t *out_age)
+{
+    if (vsvfl_read_whiten_page(btoc_vpn, &g_scratch[0]) != FMI_READ_OK ||
+        vsvfl_read_whiten_page(btoc_vpn + 1u, &g_scratch[1]) != FMI_READ_OK ||
+        (g_meta_buf[9] & 0x08u) == 0u) {
+        return false;
+    }
+    *out_age = read_le32(g_meta_buf + 4u);
+    return true;
+}
+
+static bool yaftl_open(void)
+{
+    uint32_t total_vbs = (g_vfl_data_vbs > MAX_VBS) ? MAX_VBS : g_vfl_data_vbs;
+    uint32_t data_pages_per_vb = VFL_PAGES_PER_VB - 2u;
+
+    g_yaftl_max_lpn = total_vbs * data_pages_per_vb;
+
+    for (uint32_t i = 0u; i < MAX_INDEX_PAGES; i++) {
+        g_toc_vpn[i] = 0xffff'ffffu;
+        g_toc_age[i] = 0u;
+    }
+    for (uint32_t i = 0u; i < YAFTL_OV_CAP; i++)
+        g_ov_lpn[i] = 0xffff'ffffu;
+    for (uint32_t i = 0u; i < IDX_CACHE_SLOTS; i++) {
+        g_idx_cache_no[i] = 0xffff'ffffu;
+        g_idx_cache_lru[i] = 0u;
+    }
+    for (uint32_t i = 0u; i < LPN_CACHE_SLOTS; i++) {
+        g_lpn_cache_lpn[i] = 0xffff'ffffu;
+        g_lpn_cache_lru[i] = 0u;
+    }
+    g_ov_cnt = 0u;
+    g_idx_lru_clock = 0u;
+    g_lpn_lru_clock = 0u;
+    g_data_aes_mode = -1;
+    g_yaftl_found_idx_pages = 0u;
+    g_yaftl_open_vbs = 0u;
+
+    vb_scan_t idx_vbs[64];
+    uint32_t idx_cnt = 0u, data_cnt = 0u;
+
+    for (uint32_t vb = 0u; vb < total_vbs; vb++) {
+        if (vsvfl_read_meta(vb * VFL_PAGES_PER_VB) != FMI_READ_OK)
+            continue;
+        uint8_t flags = g_meta_buf[9];
+        if ((flags & 0x04u) && idx_cnt < 64u) {
+            idx_vbs[idx_cnt++] = (vb_scan_t){.vb = vb, .age = read_le32(g_meta_buf + 4u)};
+        } else if ((flags & 0x10u) && data_cnt < MAX_VBS) {
+            g_data_vb_list[data_cnt++] = (uint16_t)vb;
+        }
+    }
+
+    sort_vbs_asc(idx_vbs, idx_cnt);
+
+    for (uint32_t i = 0u; i < idx_cnt; i++) {
+        uint32_t base_vpn = idx_vbs[i].vb * VFL_PAGES_PER_VB;
+        uint32_t btoc_vpn = base_vpn + data_pages_per_vb;
+        uint32_t bage = 0u;
+
+        if (vsvfl_read_meta(btoc_vpn + 1u) == FMI_READ_OK && (g_meta_buf[9] & 0x08u) &&
+            yaftl_read_btoc(btoc_vpn, &bage)) {
+            for (uint32_t p = 0u; p < data_pages_per_vb; p++) {
+                yaftl_toc_update(g_scratch[p / 2048u].w[p % 2048u], base_vpn + p, bage);
+            }
+        } else {
+            for (uint32_t p = 0u; p < data_pages_per_vb; p++) {
+                uint32_t st = vsvfl_read_meta(base_vpn + p);
+                if (st == FMI_READ_BLANK)
+                    break;
+                if (st == FMI_READ_OK && (g_meta_buf[9] & 0x04u)) {
+                    yaftl_toc_update(
+                        read_le32(g_meta_buf), base_vpn + p, read_le32(g_meta_buf + 4u));
+                }
+            }
+        }
+    }
+
+    vb_scan_t top_closed[2];
+    uint32_t top_closed_cnt = 0u;
+
+    for (uint32_t i = 0u; i < data_cnt; i++) {
+        uint32_t vb = g_data_vb_list[i];
+        uint32_t base_vpn = vb * VFL_PAGES_PER_VB;
+        uint32_t st = vsvfl_read_meta(base_vpn + data_pages_per_vb + 1u);
+        if (st == FMI_READ_BLANK) {
+            g_yaftl_open_vbs++;
+            for (uint32_t p = 0u; p < data_pages_per_vb; p++) {
+                uint32_t pst = vsvfl_read_meta(base_vpn + p);
+                if (pst == FMI_READ_BLANK)
+                    break;
+                if (pst == FMI_READ_OK && (g_meta_buf[9] & 0x10u)) {
+                    uint32_t lpn = read_le32(g_meta_buf);
+                    if (lpn < g_yaftl_max_lpn)
+                        yaftl_ov_put(lpn, base_vpn + p, read_le32(g_meta_buf + 4u));
+                }
+            }
+        } else if (st == FMI_READ_OK && (g_meta_buf[9] & 0x08u)) {
+            uint32_t age = read_le32(g_meta_buf + 4u);
+            if (top_closed_cnt < 2u) {
+                top_closed[top_closed_cnt++] = (vb_scan_t){.vb = vb, .age = age};
+            } else {
+                uint32_t m = (top_closed[1].age < top_closed[0].age) ? 1u : 0u;
+                if (age > top_closed[m].age)
+                    top_closed[m] = (vb_scan_t){.vb = vb, .age = age};
+            }
+        }
+    }
+
+    sort_vbs_asc(top_closed, top_closed_cnt);
+    for (uint32_t i = top_closed_cnt; i > 0u; i--) {
+        uint32_t base_vpn = top_closed[i - 1u].vb * VFL_PAGES_PER_VB;
+        uint32_t bage = 0u;
+        if (yaftl_read_btoc(base_vpn + data_pages_per_vb, &bage)) {
+            for (uint32_t p = 0u; p < data_pages_per_vb; p++) {
+                uint32_t lpn = g_scratch[p / 2048u].w[p % 2048u];
+                if (lpn < g_yaftl_max_lpn)
+                    yaftl_ov_put(lpn, base_vpn + p, bage);
+            }
+        }
+    }
+
+    return g_yaftl_found_idx_pages > 0u || g_ov_cnt > 0u;
+}
+
+static uint32_t lru_find_or_evict(uint32_t key,
+                                  const uint32_t *keys,
+                                  const uint32_t *lrus,
+                                  uint32_t n,
+                                  bool *hit)
+{
+    uint32_t lru_slot = 0u;
+    for (uint32_t i = 0u; i < n; i++) {
+        if (keys[i] == key) {
+            *hit = true;
+            return i;
+        }
+        if (lrus[i] < lrus[lru_slot])
+            lru_slot = i;
+    }
+    *hit = false;
+    return lru_slot;
+}
+
+static bool yaftl_get_idx_page(uint32_t idx_no, const page_buf_t **out_buf, uint32_t *out_iage)
+{
+    bool hit = false;
+    uint32_t slot =
+        lru_find_or_evict(idx_no, g_idx_cache_no, g_idx_cache_lru, IDX_CACHE_SLOTS, &hit);
+    if (!hit) {
+        g_idx_cache_no[slot] = 0xffff'ffffu;
+        if (vsvfl_read_whiten_page(g_toc_vpn[idx_no], &g_idx_cache_data[slot]) != FMI_READ_OK) {
+            return false;
+        }
+        g_idx_cache_no[slot] = idx_no;
+        g_idx_cache_age[slot] = read_le32(g_meta_buf + 4u);
+    }
+    g_idx_cache_lru[slot] = ++g_idx_lru_clock;
+    *out_buf = &g_idx_cache_data[slot];
+    *out_iage = g_idx_cache_age[slot];
+    return true;
+}
+
+static const page_buf_t *yaftl_read_lpn_cached(uint32_t lpn)
+{
+    if (lpn >= g_yaftl_max_lpn)
+        return nullptr;
+
+    uint32_t ovs = yaftl_ov_find(lpn);
+    bool has_ov = (ovs < YAFTL_OV_CAP && g_ov_lpn[ovs] == lpn);
+
+    uint32_t idx_no = lpn / 2048u;
+    if (idx_no >= MAX_INDEX_PAGES)
+        return nullptr;
+
+    uint32_t vpn = 0xffff'ffffu;
+    if (g_toc_vpn[idx_no] == 0xffff'ffffu) {
+        if (has_ov)
+            vpn = g_ov_vpn[ovs];
+    } else {
+        const page_buf_t *idx_buf = nullptr;
+        uint32_t iage = 0u;
+        if (!yaftl_get_idx_page(idx_no, &idx_buf, &iage))
+            return nullptr;
+        vpn = (has_ov && g_ov_age[ovs] >= iage) ? g_ov_vpn[ovs] : idx_buf->w[lpn % 2048u];
+    }
+    if (vpn == 0xffff'ffffu)
+        return &g_zero_page;
+
+    bool hit = false;
+    uint32_t slot = lru_find_or_evict(lpn, g_lpn_cache_lpn, g_lpn_cache_lru, LPN_CACHE_SLOTS, &hit);
+    if (hit) {
+        g_lpn_cache_lru[slot] = ++g_lpn_lru_clock;
+        return &g_lpn_cache_data[slot];
+    }
+
+    uint32_t ce = 0u, nand_page = 0u;
+    vsvfl_vpn_to_nand(vpn, &ce, &nand_page);
+    page_buf_t *dst = &g_lpn_cache_data[slot];
+    g_lpn_cache_lpn[slot] = 0xffff'ffffu;
+    if (fmi_read_sectors_raw(ce, nand_page, 8u, dst->b, g_meta_buf) != FMI_READ_OK)
+        return nullptr;
+
+    if (g_data_aes_mode < 0) {
+        g_data_aes_mode = (int32_t)DATA_AES_DEF_CBC_LBA;
+        for (uint32_t m = 0u; m < DATA_AES_COUNT; m++) {
+            uint32_t probe[4] = {dst->w[0], dst->w[1], dst->w[2], dst->w[3]};
+            decrypt_data_words(probe, 4u, nand_page, lpn, (data_aes_mode_t)m);
+            if (mem_eq(probe, LWVM_V2_UUID, 16u)) {
+                g_data_aes_mode = (int32_t)m;
+                break;
+            }
+        }
+    }
+
+    decrypt_data_words(dst->w, NAND_PAGE_WORDS, nand_page, lpn, (data_aes_mode_t)g_data_aes_mode);
+    g_lpn_cache_lpn[slot] = lpn;
+    g_lpn_cache_lru[slot] = ++g_lpn_lru_clock;
+    return dst;
+}
+
+// lwvm
+static bool lwvm_open(void)
+{
+    static constexpr uint8_t HFS_UUID[16] = {
+        0x48u,
+        0x46u,
+        0x53u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x11u,
+        0xaau,
+        0xaau,
+        0x11u,
+        0x00u,
+        0x30u,
+        0x65u,
+        0x43u,
+        0xecu,
+        0xacu,
+    };
+
+    const page_buf_t *pg0 = yaftl_read_lpn_cached(0u);
+    if (pg0 == nullptr)
+        return false;
+    const uint8_t *hdr = pg0->b;
+    if (!mem_eq(hdr, LWVM_V2_UUID, 16u))
+        return false;
+
+    uint64_t media_size = read_le64(hdr + 0x20u);
+    uint32_t num_parts = read_le32(hdr + 0x28u);
+    if (num_parts == 0u || num_parts > 8u)
+        return false;
+
+    uint64_t tmp = (media_size - 1ull) >> 10;
+    g_lwvm_chunk_bits = tmp ? (64u - (uint32_t)__builtin_clzll(tmp)) : 0u;
+
+    uint32_t target_part = 0xffff'ffffu;
+    for (uint32_t i = 0u; i < num_parts; i++) {
+        const uint8_t *pe = hdr + 0x200u + i * 0x80u;
+        if (mem_eq(pe, HFS_UUID, 16u) && (pe[0x36] & 1u) == 0u) {
+            g_lwvm_part_size = (read_le64(pe + 0x28u) - read_le64(pe + 0x20u)) + 1ull;
+            target_part = i;
+            break;
+        }
+    }
+    if (target_part == 0xffff'ffffu)
+        return false;
+
+    for (uint32_t i = 0u; i < LWVM_MAX_CHUNKS; i++)
+        g_lwvm_part_chunks[i] = 0xffffu;
+    uint32_t max_lchunk = 0u;
+    for (uint32_t pchunk = 0u; pchunk < LWVM_MAX_CHUNKS; pchunk++) {
+        uint16_t entry = read_le16(hdr + 0x800u + pchunk * 2u);
+        if ((uint32_t)(entry >> 12) == target_part) {
+            uint32_t lchunk = entry & 0x3ffu;
+            g_lwvm_part_chunks[lchunk] = (uint16_t)pchunk;
+            if (lchunk + 1u > max_lchunk)
+                max_lchunk = lchunk + 1u;
+        }
+    }
+    g_lwvm_num_part_chunks = max_lchunk;
+    return true;
+}
+
+static bool lwvm_read_part(uint64_t off, uint32_t len, void *dst)
+{
+    if (off > g_lwvm_part_size || len > g_lwvm_part_size - off)
+        return false;
+    uint8_t *out = (uint8_t *)dst;
+    uint64_t chunk_mask = (1ull << g_lwvm_chunk_bits) - 1ull;
+
+    while (len > 0u) {
+        uint32_t lchunk = (uint32_t)(off >> g_lwvm_chunk_bits);
+        if (lchunk >= g_lwvm_num_part_chunks || g_lwvm_part_chunks[lchunk] == 0xffffu)
+            return false;
+
+        uint64_t phys_off =
+            ((uint64_t)g_lwvm_part_chunks[lchunk] << g_lwvm_chunk_bits) + (off & chunk_mask);
+        uint32_t in_page = (uint32_t)(phys_off & 0x1fffu);
+        uint32_t take = NAND_PAGE_BYTES - in_page;
+        if (take > len)
+            take = len;
+
+        const page_buf_t *pg = yaftl_read_lpn_cached((uint32_t)(phys_off >> 13));
+        if (pg == nullptr)
+            return false;
+        mem_copy(out, pg->b + in_page, take);
+        out += take;
+        off += take;
+        len -= take;
+    }
+    return true;
+}
+
+// hfs+
+static void hfs_parse_fork(const uint8_t *p, uint32_t file_id, hfs_entry_t *out)
+{
+    out->size = read_be64(p + 0x00u);
+    out->total_blocks = read_be32(p + 0x0cu);
+    out->id = file_id;
+    for (uint32_t i = 0u; i < HFS_MAX_EXTENTS; i++) {
+        out->extents[i].start_block = read_be32(p + 0x10u + i * 8u);
+        out->extents[i].block_count = read_be32(p + 0x14u + i * 8u);
+    }
+}
+
+static bool hfs_read_fork_exact(const hfs_entry_t *fork, uint64_t off, uint32_t len, void *dst);
+
+static bool hfs_read_btree_node(hfs_btree_t *bt, uint32_t node)
+{
+    if (bt->cached_node == node)
+        return true;
+    if (!hfs_read_fork_exact(&bt->fork, (uint64_t)node * bt->node_size, bt->node_size, bt->buf)) {
+        bt->cached_node = 0xffff'ffffu;
+        return false;
+    }
+    bt->cached_node = node;
+    return true;
+}
+
+static const uint8_t *hfs_btree_rec(const hfs_btree_t *bt, uint32_t r, const uint8_t **kp_out)
+{
+    uint16_t off = read_be16(bt->buf + bt->node_size - 2u - r * 2u);
+    const uint8_t *kp = bt->buf + off;
+    if (kp_out != nullptr)
+        *kp_out = kp;
+    return bt->buf + ((off + 2u + read_be16(kp) + 1u) & ~1u);
+}
+
+static uint32_t hfs_btree_find_leaf(hfs_btree_t *bt,
+                                    int (*cmp_key)(const uint8_t *kp, const void *ctx),
+                                    const void *ctx)
+{
+    if (bt->root_node == 0u || bt->node_size == 0u || bt->node_size > NAND_PAGE_BYTES)
+        return 0u;
+    uint32_t cur = bt->root_node;
+    for (uint32_t depth = 0u; depth < 16u; depth++) {
+        if (!hfs_read_btree_node(bt, cur))
+            return 0u;
+        uint8_t kind = bt->buf[8];
+        uint16_t num_recs = read_be16(bt->buf + 10u);
+        if (num_recs == 0u)
+            return 0u;
+        if (kind == 0xffu)
+            return cur;
+        if (kind != 0u)
+            return 0u;
+
+        uint32_t best_child = 0u;
+        for (uint16_t r = 0u; r < num_recs; r++) {
+            const uint8_t *kp = nullptr;
+            const uint8_t *rec = hfs_btree_rec(bt, r, &kp);
+            if (cmp_key(kp, ctx) > 0)
+                break;
+            best_child = read_be32(rec);
+        }
+        if (best_child == 0u)
+            return 0u;
+        cur = best_child;
+    }
+    return 0u;
+}
+
+static int hfs_cmp_ext_key(const uint8_t *kp, const void *ctx)
+{
+    const hfs_ext_key_t *k = (const hfs_ext_key_t *)ctx;
+    uint32_t fid = read_be32(kp + 4u);
+    if (fid != k->file_id)
+        return (fid < k->file_id) ? -1 : 1;
+    if (kp[2] != 0u)
+        return 1;
+    uint32_t sblk = read_be32(kp + 8u);
+    return (sblk < k->file_blk) ? -1 : (sblk > k->file_blk);
+}
+
+static bool hfs_lookup_overflow_extent(uint32_t file_id,
+                                       uint32_t file_blk,
+                                       fs_extent_t *out_ext,
+                                       uint32_t *out_start_blk)
+{
+    hfs_ext_key_t key = {file_id, file_blk};
+    if (hfs_btree_find_leaf(&g_hfs_ext, hfs_cmp_ext_key, &key) == 0u)
+        return false;
+
+    uint16_t num_recs = read_be16(g_hfs_ext.buf + 10u);
+    for (uint16_t r = 0u; r < num_recs; r++) {
+        const uint8_t *kp = nullptr;
+        const uint8_t *rec = hfs_btree_rec(&g_hfs_ext, r, &kp);
+        if (kp[2] != 0u || read_be32(kp + 4u) != file_id)
+            continue;
+        uint32_t acc = read_be32(kp + 8u);
+        for (uint32_t i = 0u; i < HFS_MAX_EXTENTS; i++) {
+            uint32_t sb = read_be32(rec + i * 8u);
+            uint32_t bc = read_be32(rec + i * 8u + 4u);
+            if (bc == 0u)
+                break;
+            if (file_blk >= acc && file_blk < acc + bc) {
+                *out_ext = (fs_extent_t){.start_block = sb, .block_count = bc};
+                *out_start_blk = acc;
+                return true;
+            }
+            acc += bc;
+        }
+    }
+    return false;
+}
+
+static bool hfs_read_fork_range(uint32_t file_id,
+                                uint64_t logical_size,
+                                const fs_extent_t extents[HFS_MAX_EXTENTS],
+                                uint64_t off,
+                                uint32_t len,
+                                void *dst,
+                                uint32_t *out_read)
+{
+    if (off >= logical_size || len == 0u) {
+        if (out_read != nullptr)
+            *out_read = 0u;
+        return true;
+    }
+    uint64_t rem64 = logical_size - off;
+    if ((uint64_t)len > rem64)
+        len = (uint32_t)rem64;
+
+    uint8_t *out = (uint8_t *)dst;
+    uint32_t total_got = 0u;
+
+    while (len > 0u) {
+        uint32_t cur_blk = (uint32_t)(off / g_hfs_block_size);
+        uint32_t in_blk = (uint32_t)(off % g_hfs_block_size);
+        uint32_t acc = 0u;
+        fs_extent_t ext = {};
+        bool matched = false;
+
+        for (uint32_t i = 0u; i < HFS_MAX_EXTENTS && extents[i].block_count != 0u; i++) {
+            if (cur_blk < acc + extents[i].block_count) {
+                ext = extents[i];
+                matched = true;
+                break;
+            }
+            acc += extents[i].block_count;
+        }
+        if (!matched &&
+            (file_id == 3u || !hfs_lookup_overflow_extent(file_id, cur_blk, &ext, &acc))) {
+            return false;
+        }
+
+        uint32_t rel = cur_blk - acc;
+        uint64_t disk_off = (uint64_t)(ext.start_block + rel) * g_hfs_block_size + in_blk;
+        uint64_t avail = (uint64_t)(ext.block_count - rel) * g_hfs_block_size - in_blk;
+        uint32_t take = (avail > len) ? len : (uint32_t)avail;
+        if (!lwvm_read_part(disk_off, take, out))
+            return false;
+
+        out += take;
+        off += take;
+        len -= take;
+        total_got += take;
+    }
+    if (out_read != nullptr)
+        *out_read = total_got;
+    return true;
+}
+
+static bool hfs_read_fork_exact(const hfs_entry_t *fork, uint64_t off, uint32_t len, void *dst)
+{
+    uint32_t got = 0u;
+    return hfs_read_fork_range(fork->id, fork->size, fork->extents, off, len, dst, &got) &&
+           (got == len);
+}
+
+static uint16_t hfs_fold_char(uint16_t ch)
+{
+    return (g_hfs_key_cmp == 0xcfu && ch >= 'A' && ch <= 'Z') ? (uint16_t)(ch + ('a' - 'A')) : ch;
+}
+
+static uint16_t utf8_next_cp(const char *s, uint32_t len, uint32_t *idx)
+{
+    uint32_t i = *idx;
+    uint8_t b0 = (uint8_t)s[i];
+    if ((b0 & 0xe0u) == 0xc0u && i + 1u < len) {
+        *idx = i + 2u;
+        return (uint16_t)(((uint32_t)(b0 & 0x1fu) << 6) | ((uint8_t)s[i + 1u] & 0x3fu));
+    }
+    if ((b0 & 0xf0u) == 0xe0u && i + 2u < len) {
+        *idx = i + 3u;
+        return (uint16_t)(((uint32_t)(b0 & 0x0fu) << 12) |
+                          ((uint32_t)((uint8_t)s[i + 1u] & 0x3fu) << 6) |
+                          ((uint8_t)s[i + 2u] & 0x3fu));
+    }
+    *idx = i + 1u;
+    return (uint16_t)b0;
+}
+
+static void utf16be_to_utf8(const uint8_t *src_be, uint32_t u16_len, char *dst, uint32_t cap)
+{
+    uint32_t out = 0u;
+    for (uint32_t i = 0u; i < u16_len && out + 1u < cap; i++) {
+        uint16_t ch = read_be16(src_be + i * 2u);
+        if (ch < 0x80u) {
+            dst[out++] = (char)ch;
+        } else if (ch < 0x800u) {
+            if (out + 2u >= cap)
+                break;
+            dst[out++] = (char)(0xc0u | ((uint32_t)ch >> 6));
+            dst[out++] = (char)(0x80u | (ch & 0x3fu));
+        } else {
+            if (out + 3u >= cap)
+                break;
+            dst[out++] = (char)(0xe0u | ((uint32_t)ch >> 12));
+            dst[out++] = (char)(0x80u | (((uint32_t)ch >> 6) & 0x3fu));
+            dst[out++] = (char)(0x80u | (ch & 0x3fu));
+        }
+    }
+    dst[out] = '\0';
+}
+
+static int hfs_cmp_cat_key(const uint8_t *kp, const void *ctx)
+{
+    const hfs_cat_key_t *k = (const hfs_cat_key_t *)ctx;
+    uint32_t k_pid = read_be32(kp + 2u);
+    if (k_pid != k->pid)
+        return (k_pid < k->pid) ? -1 : 1;
+
+    uint16_t k_nlen = read_be16(kp + 6u);
+    uint32_t ki = 0u, ti = 0u;
+    while (ki < k_nlen && ti < k->len) {
+        uint16_t kc = hfs_fold_char(read_be16(kp + 8u + ki * 2u));
+        uint16_t tc = hfs_fold_char(utf8_next_cp(k->name, k->len, &ti));
+        if (kc != tc)
+            return (kc < tc) ? -1 : 1;
+        ki++;
+    }
+    if (ki == k_nlen && ti == k->len)
+        return 0;
+    return (ki == k_nlen) ? -1 : 1;
+}
+
+static bool hfs_decode_cat_rec(const uint8_t *rec, hfs_entry_t *out)
+{
+    uint16_t rtype = read_be16(rec);
+    mem_zero(out, (uint32_t)sizeof(*out));
+    if (rtype == 1u) {
+        out->type = FS_TYPE_DIR;
+        out->id = read_be32(rec + 8u);
+        out->valence = read_be32(rec + 4u);
+        out->mode = read_be16(rec + 0x2au);
+        return true;
+    }
+    if (rtype == 2u) {
+        uint16_t mode = read_be16(rec + 0x2au);
+        out->type = ((mode & 0xf000u) == 0xa000u) ? FS_TYPE_SYMLINK : FS_TYPE_FILE;
+        out->mode = mode;
+        hfs_parse_fork(rec + 0x58u, read_be32(rec + 8u), out);
+        return true;
+    }
+    return false;
+}
+
+static bool hfs_lookup_entry(uint32_t parent_id,
+                             const char *name,
+                             uint32_t name_len,
+                             hfs_entry_t *out)
+{
+    hfs_cat_key_t key = {name, parent_id, name_len};
+    if (hfs_btree_find_leaf(&g_hfs_cat, hfs_cmp_cat_key, &key) == 0u)
+        return false;
+
+    uint16_t num_recs = read_be16(g_hfs_cat.buf + 10u);
+    for (uint16_t r = 0u; r < num_recs; r++) {
+        const uint8_t *kp = nullptr;
+        const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, r, &kp);
+        int cmp = hfs_cmp_cat_key(kp, &key);
+        if (cmp > 0)
+            return false;
+        if (cmp == 0)
+            return hfs_decode_cat_rec(rec, out);
+    }
+    return false;
+}
+
+static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *out)
+{
+    if (!g_fs_ready || path == nullptr || path[0] == '\0')
+        return false;
+    uint32_t plen = str_len(path);
+    if (plen >= sizeof(g_path_work))
+        return false;
+    mem_copy(g_path_work, path, plen + 1u);
+
+    uint32_t dir_stack[16] = {2u};
+    uint32_t sp = 0u, pos = 0u, sym_depth = 0u;
+
+    hfs_entry_t cur;
+    mem_zero(&cur, (uint32_t)sizeof(cur));
+    cur.id = 2u;
+    cur.type = FS_TYPE_DIR;
+    cur.mode = 0o40755u;
+
+    for (;;) {
+        while (g_path_work[pos] == '/')
+            pos++;
+        if (g_path_work[pos] == '\0') {
+            *out = cur;
+            return true;
+        }
+        if (cur.type != FS_TYPE_DIR)
+            return false;
+
+        uint32_t seg_start = pos;
+        while (g_path_work[pos] != '\0' && g_path_work[pos] != '/')
+            pos++;
+        uint32_t seg_len = pos - seg_start;
+        while (g_path_work[pos] == '/')
+            pos++;
+        bool is_last = (g_path_work[pos] == '\0');
+
+        if (seg_len == 1u && g_path_work[seg_start] == '.')
+            continue;
+        if (seg_len == 2u && g_path_work[seg_start] == '.' && g_path_work[seg_start + 1u] == '.') {
+            if (sp > 0u)
+                sp--;
+            cur.id = dir_stack[sp];
+            cur.type = FS_TYPE_DIR;
+            continue;
+        }
+
+        hfs_entry_t next;
+        if (!hfs_lookup_entry(dir_stack[sp], g_path_work + seg_start, seg_len, &next))
+            return false;
+
+        if (next.type == FS_TYPE_SYMLINK && (!is_last || follow_last)) {
+            if (sym_depth >= HFS_SYMLINK_MAX_DEPTH || next.size == 0ull || next.size >= 256ull)
+                return false;
+            uint32_t tlen = 0u;
+            char target[256];
+            if (!hfs_read_fork_range(
+                    next.id, next.size, next.extents, 0ull, (uint32_t)next.size, target, &tlen) ||
+                tlen == 0u) {
+                return false;
+            }
+
+            uint32_t rem_len = str_len(g_path_work + pos);
+            uint32_t prefix = (rem_len > 0u) ? (tlen + 1u) : tlen;
+            if (prefix + rem_len + 1u > sizeof(g_path_work))
+                return false;
+
+            if (rem_len > 0u) {
+                if (prefix > pos) {
+                    for (uint32_t i = rem_len + 1u; i-- > 0u;)
+                        g_path_work[prefix + i] = g_path_work[pos + i];
+                } else if (prefix < pos) {
+                    for (uint32_t i = 0u; i <= rem_len; i++)
+                        g_path_work[prefix + i] = g_path_work[pos + i];
+                }
+                g_path_work[tlen] = '/';
+            } else {
+                g_path_work[tlen] = '\0';
+            }
+            mem_copy(g_path_work, target, tlen);
+
+            if (target[0] == '/') {
+                sp = 0u;
+                dir_stack[0] = 2u;
+            }
+            cur.id = dir_stack[sp];
+            cur.type = FS_TYPE_DIR;
+            pos = 0u;
+            sym_depth++;
+            continue;
+        }
+
+        cur = next;
+        if (cur.type == FS_TYPE_DIR) {
+            if (sp + 1u >= 16u)
+                return false;
+            dir_stack[++sp] = cur.id;
+        }
+        if (is_last) {
+            *out = cur;
+            return true;
+        }
+    }
+}
+
+static bool hfs_open_btree(const uint8_t *fork_raw, uint32_t id, hfs_btree_t *bt, uint8_t hdr[512])
+{
+    mem_zero(&bt->fork, (uint32_t)sizeof(bt->fork));
+    hfs_parse_fork(fork_raw, id, &bt->fork);
+    bt->cached_node = 0xffff'ffffu;
+    bt->root_node = 0u;
+    bt->node_size = 0u;
+    if (!hfs_read_fork_exact(&bt->fork, 0ull, 512u, hdr))
+        return false;
+    bt->root_node = read_be32(hdr + 16u);
+    bt->node_size = read_be16(hdr + 32u);
+    return true;
+}
+
+static bool hfs_open(void)
+{
+    uint8_t vh[512], hdr_node[512];
+    if (!lwvm_read_part(0x400ull, (uint32_t)sizeof(vh), vh))
+        return false;
+
+    uint16_t sig = read_be16(vh);
+    if (sig != 0x482bu && sig != 0x4858u)
+        return false;
+    g_hfs_block_size = read_be32(vh + 0x28u);
+    if (g_hfs_block_size == 0u)
+        return false;
+
+    hfs_open_btree(vh + 0xc0u, 3u, &g_hfs_ext, hdr_node);
+    if (!hfs_open_btree(vh + 0x110u, 4u, &g_hfs_cat, hdr_node) || g_hfs_cat.node_size == 0u ||
+        g_hfs_cat.node_size > NAND_PAGE_BYTES) {
+        return false;
+    }
+    g_hfs_key_cmp = (sig == 0x482bu) ? 0xcfu : hdr_node[51u];
+
+    mem_copy(g_hfs_vol_name, "HFS+", 5u);
+    hfs_cat_key_t root_key = {"", 2u, 0u};
+    if (hfs_btree_find_leaf(&g_hfs_cat, hfs_cmp_cat_key, &root_key) != 0u) {
+        uint16_t num_recs = read_be16(g_hfs_cat.buf + 10u);
+        for (uint16_t r = 0u; r < num_recs; r++) {
+            const uint8_t *kp = nullptr;
+            const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, r, &kp);
+            if (hfs_cmp_cat_key(kp, &root_key) == 0) {
+                if (read_be16(rec) == 3u) {
+                    utf16be_to_utf8(rec + 10u,
+                                    read_be16(rec + 8u),
+                                    g_hfs_vol_name,
+                                    (uint32_t)sizeof(g_hfs_vol_name));
+                }
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+// api
+bool fs_init(void)
+{
+    g_fs_ready = false;
+    g_fs_ready = h2fmi_hw_init() && fpart_init() && vsvfl_init() && yaftl_open() && lwvm_open() &&
+                 hfs_open();
+    return g_fs_ready;
+}
+
+bool fs_is_ready(void) { return g_fs_ready; }
+
+bool fs_get_info(fs_info_t *out)
+{
+    if (!g_fs_ready || out == nullptr)
+        return false;
+    mem_zero(out, (uint32_t)sizeof(*out));
+    out->part_size = g_lwvm_part_size;
+    out->block_size = g_hfs_block_size;
+    out->page_size = NAND_PAGE_BYTES;
+    out->data_vbs = g_vfl_data_vbs;
+    out->idx_pages = g_yaftl_found_idx_pages;
+    out->open_vbs = g_yaftl_open_vbs;
+    out->aes_mode = (g_data_aes_mode >= 0) ? (uint32_t)g_data_aes_mode : 0u;
+    mem_copy(out->volume_name, g_hfs_vol_name, (uint32_t)sizeof(out->volume_name));
+    return true;
+}
+
+static bool fs_stat_impl(const char *path, bool follow, fs_stat_t *out)
+{
+    hfs_entry_t ent;
+    if (out == nullptr || !hfs_resolve_path(path, follow, &ent))
+        return false;
+    mem_zero(out, (uint32_t)sizeof(*out));
+    out->size = ent.size;
+    out->file_id = ent.id;
+    out->valence = ent.valence;
+    out->type = ent.type;
+    out->mode = ent.mode;
+    return true;
+}
+
+bool fs_stat(const char *path, fs_stat_t *out) { return fs_stat_impl(path, true, out); }
+bool fs_lstat(const char *path, fs_stat_t *out) { return fs_stat_impl(path, false, out); }
+bool fs_exists(const char *path)
+{
+    fs_stat_t st;
+    return fs_stat(path, &st);
+}
+bool fs_is_file(const char *path)
+{
+    fs_stat_t st;
+    return fs_stat(path, &st) && st.type == FS_TYPE_FILE;
+}
+bool fs_is_dir(const char *path)
+{
+    fs_stat_t st;
+    return fs_stat(path, &st) && st.type == FS_TYPE_DIR;
+}
+
+bool fs_file_size(const char *path, uint64_t *out_size)
+{
+    fs_stat_t st;
+    if (out_size == nullptr || !fs_stat(path, &st) || st.type != FS_TYPE_FILE)
+        return false;
+    *out_size = st.size;
+    return true;
+}
+
+bool fs_readlink(const char *path, char *buf, uint32_t max_len, uint32_t *out_len)
+{
+    if (buf == nullptr || max_len == 0u || out_len == nullptr)
+        return false;
+    hfs_entry_t ent;
+    uint32_t got = 0u;
+    if (!hfs_resolve_path(path, false, &ent) || ent.type != FS_TYPE_SYMLINK ||
+        !hfs_read_fork_range(ent.id, ent.size, ent.extents, 0ull, max_len - 1u, buf, &got)) {
+        return false;
+    }
+    buf[got] = '\0';
+    *out_len = got;
+    return true;
+}
+
+bool fs_open(fs_file_t *file, const char *path)
+{
+    if (file == nullptr)
+        return false;
+    mem_zero(file, (uint32_t)sizeof(*file));
+    hfs_entry_t ent;
+    if (!hfs_resolve_path(path, true, &ent) || ent.type != FS_TYPE_FILE)
+        return false;
+    file->size = ent.size;
+    file->file_id = ent.id;
+    file->total_blocks = ent.total_blocks;
+    file->type = ent.type;
+    file->mode = ent.mode;
+    file->valid = true;
+    mem_copy(file->extents, ent.extents, (uint32_t)sizeof(file->extents));
+    return true;
+}
+
+bool fs_read(fs_file_t *file, void *buf, uint32_t len, uint32_t *out_read)
+{
+    if (file == nullptr || !file->valid || buf == nullptr || out_read == nullptr)
+        return false;
+    uint32_t got = 0u;
+    if (!hfs_read_fork_range(file->file_id, file->size, file->extents, file->pos, len, buf, &got)) {
+        return false;
+    }
+    file->pos += got;
+    *out_read = got;
+    return true;
+}
+
+bool fs_seek(fs_file_t *file, uint64_t offset)
+{
+    if (file == nullptr || !file->valid || offset > file->size)
+        return false;
+    file->pos = offset;
+    return true;
+}
+
+void fs_close(fs_file_t *file)
+{
+    if (file != nullptr)
+        mem_zero(file, (uint32_t)sizeof(*file));
+}
+
+bool fs_read_at(const char *path, uint64_t offset, void *buf, uint32_t len, uint32_t *out_read)
+{
+    if (buf == nullptr || out_read == nullptr)
+        return false;
+    fs_file_t f;
+    if (!fs_open(&f, path))
+        return false;
+    defer fs_close(&f);
+    return fs_seek(&f, offset) && fs_read(&f, buf, len, out_read);
+}
+
+bool fs_read_file(const char *path, void *buf, uint32_t max_len, uint32_t *out_len)
+{
+    return fs_read_at(path, 0ull, buf, max_len, out_len);
+}
+
+bool fs_dir_open(fs_dir_t *dir, const char *path)
+{
+    if (dir == nullptr)
+        return false;
+    mem_zero(dir, (uint32_t)sizeof(*dir));
+    hfs_entry_t ent;
+    if (!hfs_resolve_path(path, true, &ent) || ent.type != FS_TYPE_DIR) {
+        dir->done = true;
+        return false;
+    }
+    hfs_cat_key_t key = {"", ent.id, 0u};
+    uint32_t leaf = hfs_btree_find_leaf(&g_hfs_cat, hfs_cmp_cat_key, &key);
+    if (leaf == 0u) {
+        dir->done = true;
+        return false;
+    }
+    dir->dir_id = ent.id;
+    dir->cur_node = leaf;
+    dir->started = true;
+    return true;
+}
+
+bool fs_dir_next(fs_dir_t *dir, fs_dir_entry_t *out)
+{
+    if (!g_fs_ready || dir == nullptr || !dir->started || dir->done || out == nullptr)
+        return false;
+
+    while (dir->cur_node != 0u) {
+        if (!hfs_read_btree_node(&g_hfs_cat, dir->cur_node))
+            break;
+        if (dir->cur_rec >= read_be16(g_hfs_cat.buf + 10u)) {
+            dir->cur_node = read_be32(g_hfs_cat.buf + 0u);
+            dir->cur_rec = 0u;
+            continue;
+        }
+
+        const uint8_t *kp = nullptr;
+        const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, dir->cur_rec++, &kp);
+        uint32_t k_pid = read_be32(kp + 2u);
+        if (k_pid < dir->dir_id)
+            continue;
+        if (k_pid > dir->dir_id)
+            break;
+
+        hfs_entry_t ent;
+        if (!hfs_decode_cat_rec(rec, &ent))
+            continue;
+
+        mem_zero(out, (uint32_t)sizeof(*out));
+        utf16be_to_utf8(kp + 8u, read_be16(kp + 6u), out->name, (uint32_t)sizeof(out->name));
+        out->parent_id = k_pid;
+        out->file_id = ent.id;
+        out->mode = ent.mode;
+        out->type = ent.type;
+        out->size = ent.size;
+        return true;
+    }
+
+    dir->done = true;
+    return false;
+}
+
+bool fs_list_dir(const char *path, fs_dir_cb_t cb, void *ctx)
+{
+    fs_dir_t dir;
+    if (cb == nullptr || !fs_dir_open(&dir, path))
+        return false;
+    for (fs_dir_entry_t ent; fs_dir_next(&dir, &ent);) {
+        if (!cb(&ent, ctx))
+            break;
+    }
+    return true;
+}
