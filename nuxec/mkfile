@@ -1,16 +1,20 @@
-CC = clang
-CFLAGS = -std=c2y -fdefer-ts
+CC      = clang
+CFLAGS  = -std=c2y -fdefer-ts
 LDFLAGS = -framework CoreFoundation -framework IOKit
-SRCS = nuxec.c
-DEPS = $SRCS nuxec.h
-TARGET = nuxec
+
+SRCS    = nuxec.c
+DEPS    = $SRCS nuxec.h
+TARGET  = nuxec
+PREFIX  = /usr/local
+BINDIR  = /bin
+DESTDIR =
 
 all:VQ: $TARGET
 
 $TARGET:Q: $DEPS
-    printf "\tCCLD\t$target\n"
+    printf "\tCCLD\t%s\n" $target
     $CC $CFLAGS $LDFLAGS $SRCS -o $TARGET
-    printf "\tLDID\t$target\n"
+    printf "\tLDID\t%s\n" $target
     ldid -S$target.plist $target
 
 compile_flags.txt:Q: mkfile
@@ -18,3 +22,11 @@ compile_flags.txt:Q: mkfile
 
 clean:VQ:
     rm -rf $TARGET compile_flags.txt
+
+install:VQ: $TARGET
+    printf "\tINSTALL\t%s\n" $prereq
+    install -m 755 $prereq $DESTDIR$PREFIX$BINDIR
+
+uninstall:VQ:
+    printf "\tUNINSTALL\n"
+    rm -rf $DESTDIR$PREFIX$BINDIR/$TARGET
