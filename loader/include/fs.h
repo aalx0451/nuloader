@@ -63,6 +63,23 @@ typedef struct {
     bool done;
 } fs_dir_t;
 
+typedef struct {
+    uint32_t blocks_per_ce;
+    uint32_t pages_per_blk;
+    uint32_t ce_split;
+    uint32_t cnt_ok;
+    uint32_t cnt_blank;
+    uint32_t cnt_err;
+    uint32_t bbt_blk;
+    uint32_t bbt_sp2;
+    uint32_t bbt_sp3;
+    uint32_t uniq_blk;
+    uint32_t uniq_flash_sz;
+    uint32_t uniq_magic;
+    uint32_t sample_blk;
+    uint32_t sample_w0;
+} fs_syscfg_diag_t;
+
 typedef bool (*fs_dir_cb_t)(const fs_dir_entry_t *entry, void *ctx);
 
 bool fs_init(void);
@@ -90,3 +107,8 @@ bool fs_dir_next(fs_dir_t *dir, fs_dir_entry_t *out);
 bool fs_list_dir(const char *path, fs_dir_cb_t cb, void *ctx);
 
 uint32_t fs_nand_readid(void);
+
+uint32_t fs_syscfg_key_count(void);
+bool fs_syscfg_find(uint32_t tag, const void **out_data, uint32_t *out_size);
+uint32_t fs_syscfg_copy(uint32_t tag, void *dst, uint32_t max_len);
+void fs_syscfg_get_diag(fs_syscfg_diag_t *out);
