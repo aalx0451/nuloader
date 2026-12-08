@@ -88,3 +88,5 @@ bool fs_read_file(const char *path, void *buf, uint32_t max_len, uint32_t *out_l
 bool fs_dir_open(fs_dir_t *dir, const char *path);
 bool fs_dir_next(fs_dir_t *dir, fs_dir_entry_t *out);
 bool fs_list_dir(const char *path, fs_dir_cb_t cb, void *ctx);
+
+uint32_t fs_nand_readid(void);
