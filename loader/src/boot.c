@@ -112,7 +112,7 @@ static bool boot_raw(const boot_entry_t *entry)
         .arg0 = 0u,
         .arg1 = 0u,
         .arg2 = 0u,
-        .flags = 0u,
+        .flags = EXEC_FLAG_DISABLE_CACHES,
     };
     exec_jump_relocated(&params, tramp_addr);
 }

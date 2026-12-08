@@ -1,0 +1,149 @@
+#include <mmu.h>
+
+constexpr uint32_t L1_SECT_STRONGLY_ORDERED_XN = 0x0c12u; // TEX=000, C=0, B=0, AP=11, XN=1
+constexpr uint32_t L1_SECT_NORMAL_NC = 0x1c02u;           // TEX=001, C=0, B=0, AP=11, S=0
+constexpr uint32_t L1_SECT_NORMAL_WBWA = 0x1c0eu;         // TEX=001, C=1, B=1, AP=11, S=0
+
+alignas(16384) static uint32_t g_ttb[4096];
+
+void mmu_init(void)
+{
+    __asm__ volatile("mrc p15, 0, r0, c1, c0, 0\n"
+                     "tst r0, #5\n"
+                     "beq 3f\n"
+                     "bic r0, r0, #4\n"
+                     "mcr p15, 0, r0, c1, c0, 0\n"
+                     "dsb sy\n"
+                     "isb\n"
+                     "mov r1, #0\n"
+                     "mcr p15, 2, r1, c0, c0, 0\n"
+                     "isb\n"
+                     "mrc p15, 1, r1, c0, c0, 0\n"
+                     "and r2, r1, #7\n"
+                     "add r2, r2, #4\n"
+                     "ubfx r3, r1, #3, #10\n"
+                     "clz r4, r3\n"
+                     "ubfx r5, r1, #13, #15\n"
+                     "1: mov r6, r5\n"
+                     "2: lsl r12, r3, r4\n"
+                     "lsl r1, r6, r2\n"
+                     "orr r12, r12, r1\n"
+                     "mcr p15, 0, r12, c7, c14, 2\n"
+                     "subs r6, r6, #1\n"
+                     "bge 2b\n"
+                     "subs r3, r3, #1\n"
+                     "bge 1b\n"
+                     "dsb sy\n"
+                     "bic r0, r0, #1\n"
+                     "mcr p15, 0, r0, c1, c0, 0\n"
+                     "dsb sy\n"
+                     "isb\n"
+                     "3:\n"
+                     "mov r1, #0\n"
+                     "mcr p15, 2, r1, c0, c0, 0\n"
+                     "isb\n"
+                     "mrc p15, 1, r1, c0, c0, 0\n"
+                     "and r2, r1, #7\n"
+                     "add r2, r2, #4\n"
+                     "ubfx r3, r1, #3, #10\n"
+                     "clz r4, r3\n"
+                     "ubfx r5, r1, #13, #15\n"
+                     "4: mov r6, r5\n"
+                     "5: lsl r12, r3, r4\n"
+                     "lsl r1, r6, r2\n"
+                     "orr r12, r12, r1\n"
+                     "mcr p15, 0, r12, c7, c6, 2\n"
+                     "subs r6, r6, #1\n"
+                     "bge 5b\n"
+                     "subs r3, r3, #1\n"
+                     "bge 4b\n"
+                     "mov r1, #0\n"
+                     "mcr p15, 0, r1, c7, c5, 0\n"
+                     "mcr p15, 0, r1, c7, c5, 6\n"
+                     "mcr p15, 0, r1, c8, c7, 0\n"
+                     "dsb sy\n"
+                     "isb\n"
+                     :
+                     :
+                     : "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r12", "cc", "memory");
+
+    for (uint32_t mb = 0u; mb < 4096u; mb++) {
+        uint32_t base = mb << 20;
+        uint32_t attr = L1_SECT_STRONGLY_ORDERED_XN;
+        if (mb >= 0x800u && mb < 0x9f6u) {
+            attr = L1_SECT_NORMAL_WBWA;
+        } else if (mb >= 0x9f6u && mb < 0xa00u) {
+            attr = L1_SECT_NORMAL_NC;
+        }
+        g_ttb[mb] = base | attr;
+    }
+
+    uint32_t ttb_val = (uint32_t)(uintptr_t)g_ttb | 0x48u;
+    __asm__ volatile("dsb sy\n"
+                     "mov r1, #0\n"
+                     "mcr p15, 0, r1, c2, c0, 2\n"
+                     "mov r1, #1\n"
+                     "mcr p15, 0, r1, c3, c0, 0\n"
+                     "mcr p15, 0, %0, c2, c0, 0\n"
+                     "mov r1, #0\n"
+                     "mcr p15, 0, r1, c8, c7, 0\n"
+                     "mcr p15, 0, r1, c7, c5, 0\n"
+                     "mcr p15, 0, r1, c7, c5, 6\n"
+                     "dsb sy\n"
+                     "isb\n"
+                     "mrc p15, 0, r0, c1, c0, 0\n"
+                     "bic r0, r0, #0x30000000\n"
+                     "bic r0, r0, #0x42000000\n"
+                     "bic r0, r0, #0x00002000\n"
+                     "bic r0, r0, #0x00000002\n"
+                     "orr r0, r0, #0x00001800\n"
+                     "orr r0, r0, #0x00000005\n"
+                     "mcr p15, 0, r0, c1, c0, 0\n"
+                     "dsb sy\n"
+                     "isb\n"
+                     :
+                     : "r"(ttb_val)
+                     : "r0", "r1", "cc", "memory");
+}
+
+void mmu_dcache_clean_range(const void *addr, uint32_t len)
+{
+    if (len == 0u) {
+        return;
+    }
+    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)31u;
+    uintptr_t end = (uintptr_t)addr + len;
+    while (p < end) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(p) : "memory");
+        p += 32u;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+void mmu_dcache_invalidate_range(void *addr, uint32_t len)
+{
+    if (len == 0u) {
+        return;
+    }
+    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)31u;
+    uintptr_t end = (uintptr_t)addr + len;
+    while (p < end) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(p) : "memory");
+        p += 32u;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+void mmu_dcache_clean_invalidate_range(void *addr, uint32_t len)
+{
+    if (len == 0u) {
+        return;
+    }
+    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)31u;
+    uintptr_t end = (uintptr_t)addr + len;
+    while (p < end) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c14, 1" : : "r"(p) : "memory");
+        p += 32u;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}

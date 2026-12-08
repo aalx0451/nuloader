@@ -1,6 +1,7 @@
 #include <fs.h>
 #include <hw_regs.h>
 #include <mmio.h>
+#include <mmu.h>
 #include <pmgr.h>
 #include <timer.h>
 
@@ -124,8 +125,8 @@ typedef struct {
 
 alignas(64) static page_buf_t g_scratch[2];
 alignas(64) static const page_buf_t g_zero_page = {.w = {0u}};
-alignas(64) static uint8_t g_meta_buf[16];
-alignas(32) static cdma_desc_t g_cdma_rings[2][2];
+alignas(64) static uint8_t g_meta_buf[64];
+alignas(64) static cdma_desc_t g_cdma_rings[2][2];
 
 alignas(64) static page_buf_t g_idx_cache_data[IDX_CACHE_SLOTS];
 static uint32_t g_idx_cache_no[IDX_CACHE_SLOTS];
@@ -475,11 +476,14 @@ static void cdma_start_rx(uintptr_t fmi, uint32_t bus, bool is_data, void *buf, 
     uintptr_t ch_base = CDMA_BASE + (uintptr_t)dma_ch * CDMA_CH_STRIDE;
     cdma_desc_t *ring = g_cdma_rings[is_data ? 0u : 1u];
 
+    mmu_dcache_clean_invalidate_range(buf, (len + 63u) & ~63u);
+
     mem_zero(ring, (uint32_t)sizeof(g_cdma_rings[0]));
     ring[0].next_phys = (uint32_t)(uintptr_t)&ring[1];
     ring[0].ctrl = 0x0200'0103u;
     ring[0].buf_phys = (uint32_t)(uintptr_t)buf;
     ring[0].len = len;
+    mmu_dcache_clean_range(ring, (uint32_t)sizeof(g_cdma_rings[0]));
     __asm__ volatile("dsb sy" ::: "memory");
 
     mmio_write32(CDMA_BASE + CDMA_REG_CLK_EN, 1u << dma_ch);
@@ -721,6 +725,9 @@ static uint32_t fmi_read_sectors_raw(uint32_t ce,
         return FMI_READ_BLANK;
     if (uecc_cnt != 0u || blank_cnt != 0u)
         return FMI_READ_ERR;
+
+    mmu_dcache_invalidate_range(data_out, (sectors * 1024u + 63u) & ~63u);
+    mmu_dcache_invalidate_range(meta_out, 64u);
 
     for (uint32_t k = 0u; k < 3u; k++) {
         write_le32(meta_out + k * 4u,
