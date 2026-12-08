@@ -71,7 +71,7 @@ install:VQ: $CONFILES $BIN
 	install -d -m 700 "$CONDIR"
 	install -m 600 $CONFILES "$CONDIR/"
 	printf "\tINSTALL\t%s\n" $BIN
-	install -d -m 755 "$BOOTDIR"
+	install -d -m 700 "$BOOTDIR"
 	install -m 600 $BIN "$BOOTDIR/"
 
 uninstall:VQ:
