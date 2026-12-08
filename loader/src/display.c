@@ -8,6 +8,8 @@
 
 constexpr uint32_t RGBOUT_TIMEOUT_US = 100'000u;
 
+static display_panel_info_t g_panel_info;
+
 static inline void vram_write32(uintptr_t offset, uint32_t val)
 {
     *(volatile uint32_t *)(VRAM_BASE + offset) = val;
@@ -151,6 +153,29 @@ static void displaypipe_set_ui_layer(void)
     mmio_write32(DP_BASE + DP_REG_ENAB, mmio_read32(DP_BASE + DP_REG_ENAB) | 0x100u);
 }
 
+static void pinot_read_panel_id(void)
+{
+    uint8_t raw[15] = {};
+    uint32_t len = (uint32_t)sizeof(raw);
+    if (!mipi_dsim_read_long(0x14u, 0xa1u, 0x00u, raw, &len) || len < 4u) {
+        return;
+    }
+
+    uint32_t pid = ((uint32_t)raw[0] << 24) | ((uint32_t)raw[1] << 16) |
+                   ((uint32_t)(raw[3] & 0xf0u) << 8) | ((uint32_t)(raw[2] & 0xf0u) << 4) |
+                   ((uint32_t)(raw[3] & 0x07u) << 3) | ((uint32_t)(raw[2] & 0x07u)) |
+                   ((uint32_t)(raw[2] & 0x08u) << 4) | ((uint32_t)(raw[3] & 0x08u) << 3);
+
+    g_panel_info.panel_id = pid;
+    g_panel_info.default_color = (((raw[3] >> 3) & 1u) != 0u) ? 0x0000'0000u : 0x00ff'ffffu;
+    g_panel_info.backlight_cal = (len >= 6u) ? (uint32_t)raw[5] : 0u;
+    g_panel_info.dot_pitch = 0x84u;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(raw); i++) {
+        g_panel_info.raw_panel_id[i] = raw[i];
+    }
+    g_panel_info.valid = (pid != 0u);
+}
+
 static void pinot_init(void)
 {
     gpio_write(GPIO_PIN_LCD_RESET, false);
@@ -173,6 +198,8 @@ static void pinot_init(void)
 
     mipi_dsim_set_hs(true);
     timer_delay_us(25'000u);
+
+    pinot_read_panel_id();
 
     rgbout_enable(true);
     timer_delay_us(100'000u);
@@ -232,6 +259,8 @@ void display_quiesce(void)
 
 void display_init(void)
 {
+    g_panel_info = (display_panel_info_t){};
+
     pmgr_ps_enable(PMGR_PS_PERIPH_RT_A);
     pmgr_ps_enable(PMGR_PS_PERIPH_RT_B);
     pmgr_ps_enable(PMGR_PS_CLCD_A);
@@ -261,4 +290,13 @@ void display_init(void)
     display_configure_pixel_clocks();
     pinot_init();
     rgbout_load_gamma_lut();
+}
+
+bool display_get_panel_info(display_panel_info_t *out)
+{
+    if (!out || !g_panel_info.valid) {
+        return false;
+    }
+    *out = g_panel_info;
+    return true;
 }
