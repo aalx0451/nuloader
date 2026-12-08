@@ -88,20 +88,6 @@ void mipi_dsim_set_video(bool enable)
     }
 }
 
-bool mipi_dsim_send_short(uint8_t type, uint8_t d0, uint8_t d1)
-{
-    uint32_t hdr = ((uint32_t)type & 0x3fu) | ((uint32_t)d0 << 8) | ((uint32_t)d1 << 16);
-    mmio_write32(MIPI_BASE + MIPI_REG_PKTHDR, hdr);
-
-    auto timeout = timer_timeout_start_us(MIPI_TIMEOUT_US);
-    while (!timer_timeout_expired(timeout)) {
-        if ((mmio_read32(MIPI_BASE + MIPI_REG_FIFO_44) & 0x0040'0000u) != 0u) {
-            return true;
-        }
-    }
-    return false;
-}
-
 void mipi_dsim_quiesce(void)
 {
     mmio_write32(MIPI_BASE + MIPI_REG_CLKCTRL, 0u);
@@ -109,4 +95,87 @@ void mipi_dsim_quiesce(void)
     mmio_write32(MIPI_BASE + MIPI_REG_PLLCTRL,
                  mmio_read32(MIPI_BASE + MIPI_REG_PLLCTRL) & ~0x0080'0000u);
     mmio_write32(MIPI_BASE + MIPI_REG_SWRST, 1u);
+}
+
+bool mipi_dsim_send_short(uint8_t type, uint8_t d0, uint8_t d1)
+{
+    uint32_t hdr = ((uint32_t)type & 0x3fu) | ((uint32_t)d0 << 8) | ((uint32_t)d1 << 16);
+    mmio_write32(MIPI_BASE + MIPI_REG_PKTHDR, hdr);
+
+    auto timeout = timer_timeout_start_us(MIPI_TIMEOUT_US);
+    while (!timer_timeout_expired(timeout)) {
+        uint32_t fc = mmio_read32(MIPI_BASE + MIPI_REG_FIFO_44);
+        if ((fc & 0x0050'0000u) == 0x0050'0000u) {
+            timer_delay_us(50u);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool mipi_wait_rx_nonempty(void)
+{
+    auto timeout = timer_timeout_start_us(MIPI_TIMEOUT_US);
+    while (!timer_timeout_expired(timeout)) {
+        if ((mmio_read32(MIPI_BASE + MIPI_REG_FIFO_44) & 0x0100'0000u) == 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool mipi_dsim_read_long(uint8_t type, uint8_t d0, uint8_t d1, uint8_t *buf, uint32_t *in_out_len)
+{
+    if (buf == nullptr || in_out_len == nullptr || *in_out_len == 0u) {
+        return false;
+    }
+    uint32_t maxlen = *in_out_len;
+
+    mmio_write32(MIPI_BASE + MIPI_REG_INTSRC, 0xffff'ffffu);
+    if (!mipi_dsim_send_short(type, d0, d1)) {
+        return false;
+    }
+
+    bool got_rx = false;
+    for (uint32_t tries = 0u; tries < 5u; tries++) {
+        uint32_t st = mmio_read32(MIPI_BASE + MIPI_REG_INTSRC);
+        if ((st & 0x0021'0000u) != 0u) {
+            return false;
+        }
+        if ((st & 0x0004'0000u) != 0u) {
+            got_rx = true;
+            break;
+        }
+        timer_delay_us(50'000u);
+    }
+    if (!got_rx || !mipi_wait_rx_nonempty()) {
+        return false;
+    }
+
+    uint32_t hdr = mmio_read32(MIPI_BASE + MIPI_REG_RXFIFO);
+    uint32_t rsp = hdr & 0x3fu;
+    if (rsp != 0x1au && rsp != 0x1cu) {
+        return false;
+    }
+
+    uint32_t len = (hdr >> 8) & 0xffffu;
+    if (len < maxlen) {
+        *in_out_len = len;
+    }
+
+    uint32_t word = 0u;
+    for (uint32_t i = 0u; i < len; i++) {
+        if ((i & 3u) == 0u) {
+            if (!mipi_wait_rx_nonempty()) {
+                return false;
+            }
+            word = mmio_read32(MIPI_BASE + MIPI_REG_RXFIFO);
+        }
+        if (i < maxlen) {
+            buf[i] = (uint8_t)(word & 0xffu);
+        }
+        word >>= 8;
+    }
+
+    return true;
 }
