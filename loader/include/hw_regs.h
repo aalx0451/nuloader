@@ -31,7 +31,7 @@ constexpr uint32_t PMGR_PS_I2C0 = 0x46u;
 constexpr uint32_t PMGR_CLK_I2C0_A = 0x12u;
 constexpr uint32_t PMGR_CLK_I2C0_B = 0x27u;
 
-// PLL Registers & Clocks
+// PLL Registers & Clocks (S5L8940X PMGR 1.10)
 constexpr uint32_t PMGR_PLL0_CTL = 0x0000u;
 constexpr uint32_t PMGR_PLL0_PARAM = 0x0004u;
 constexpr uint32_t PMGR_PLL1_CTL = 0x0008u;
@@ -162,7 +162,7 @@ constexpr uint32_t I2C_ADDR_RD_BIT = 0x0001u;
 constexpr uint32_t I2C_RX_EMPTY = 0x0100u;
 constexpr uint32_t I2C_RX_DATA_MASK = 0x00ffu;
 
-// PMU
+// PMU (Dialog D1946)
 constexpr uint8_t PMU_I2C_ADDR = 0x3cu;
 constexpr uint8_t PMU_REG_SYS_CTL2 = 0x1cu;
 constexpr uint8_t PMU_REG_BANK = 0x1eu;

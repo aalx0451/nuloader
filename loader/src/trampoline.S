@@ -143,6 +143,21 @@ boot_trampoline:
     mov     r1, #0
     mcr     p15, 0, r1, c8, c7, 0    @ TLBIALL
 
+    @ enable SCU and ACTLR.SMP
+    movw    r2, #0x0000
+    movt    r2, #0x3e10              @ SCU_BASE = 0x3e100000
+    mov     r1, #0xff
+    str     r1, [r2, #0x0c]          @ SCU_TAG_INVAL = 0xff
+    mov     r1, #0x2d
+    str     r1, [r2, #0x00]          @ SCU_CONTROL = 0x2d
+    dsb     sy
+
+    mrc     p15, 0, r0, c1, c0, 1    @ ACTLR
+    orr     r0, r0, #0x40            @ ACTLR.SMP = 1
+    mcr     p15, 0, r0, c1, c0, 1
+    dsb     sy
+    isb
+
 .Lkeep_sctlr:
     mov     r0, #0
     mcr     p15, 0, r0, c7, c5, 0    @ ICIALLU
