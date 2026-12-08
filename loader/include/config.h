@@ -7,7 +7,8 @@ constexpr uint32_t MAX_BOOT_ENTRIES = 16u;
 typedef enum : uint32_t {
     BOOT_TYPE_RAW = 0u,
     BOOT_TYPE_REBOOT = 1u,
-    BOOT_TYPE_UNKNOWN = 2u,
+    BOOT_TYPE_XNU = 2u,
+    BOOT_TYPE_UNKNOWN = 3u,
 } boot_type_t;
 
 typedef struct {
@@ -17,10 +18,12 @@ typedef struct {
     bool has_load_addr;
     bool has_entry_addr;
     bool quiesce_display;
-    uint8_t pad[1];
+    bool has_quiesce_display;
     char id[64];
     char title[64];
     char kernel[256];
+    char devicetree[256];
+    char ramdisk[256];
     char bootargs[256];
 } boot_entry_t;
 

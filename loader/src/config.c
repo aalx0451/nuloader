@@ -262,7 +262,6 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
 
     cfg_memzero(out, (uint32_t)sizeof(*out));
     out->type = BOOT_TYPE_RAW;
-    out->quiesce_display = true;
     config_str_copy(out->id, (uint32_t)sizeof(out->id), filename);
 
     uint32_t fn_len = config_str_len(filename);
@@ -286,11 +285,19 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
         } else if (config_str_eq_ci(key, "type")) {
             if (config_str_eq_ci(val, "raw")) {
                 out->type = BOOT_TYPE_RAW;
+            } else if (config_str_eq_ci(val, "xnu") || config_str_eq_ci(val, "darwin") ||
+                       config_str_eq_ci(val, "ios") || config_str_eq_ci(val, "mach-o")) {
+                out->type = BOOT_TYPE_XNU;
             } else {
                 out->type = BOOT_TYPE_UNKNOWN;
             }
         } else if (config_str_eq_ci(key, "kernel") || config_str_eq_ci(key, "bin")) {
             config_str_copy(out->kernel, (uint32_t)sizeof(out->kernel), val);
+        } else if (config_str_eq_ci(key, "devicetree") || config_str_eq_ci(key, "device-tree") ||
+                   config_str_eq_ci(key, "dt")) {
+            config_str_copy(out->devicetree, (uint32_t)sizeof(out->devicetree), val);
+        } else if (config_str_eq_ci(key, "ramdisk") || config_str_eq_ci(key, "initrd")) {
+            config_str_copy(out->ramdisk, (uint32_t)sizeof(out->ramdisk), val);
         } else if (config_str_eq_ci(key, "options") || config_str_eq_ci(key, "bootargs")) {
             config_str_copy(out->bootargs, (uint32_t)sizeof(out->bootargs), val);
         } else if (config_str_eq_ci(key, "load_addr") || config_str_eq_ci(key, "load-addr") ||
@@ -304,8 +311,13 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
             bool b = false;
             if (cfg_parse_bool(val, &b)) {
                 out->quiesce_display = b;
+                out->has_quiesce_display = true;
             }
         }
+    }
+
+    if (!out->has_quiesce_display) {
+        out->quiesce_display = (out->type == BOOT_TYPE_RAW);
     }
 
     return out->kernel[0] != '\0';
