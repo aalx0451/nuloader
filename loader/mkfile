@@ -12,7 +12,7 @@ CFLAGS      = $TARGET_ARCH -mno-unaligned-access -std=c2y -ffreestanding \
               -Os -I$INCDIR -Weverything -fdefer-ts \
               -Wno-pre-c23-compat -Wno-c++98-compat \
               -Wno-declaration-after-statement -Wno-unsafe-buffer-usage \
-              -Wno-pre-c2y-compat -fpie
+              -Wno-pre-c2y-compat -Wno-four-char-constants -fpie
 
 ASFLAGS     = $TARGET_ARCH
 LDFLAGS     = -T linker.ld -z noexecstack --gc-sections --no-warn-rwx-segments

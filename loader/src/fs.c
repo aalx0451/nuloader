@@ -56,6 +56,10 @@ constexpr uint32_t JNL_POOL_SIZE = 2u * 1024u * 1024u;
 constexpr uint32_t JNL_BLHDR_CAP = 8192u;
 constexpr uint32_t JNL_TMP_CAP = 16384u;
 
+constexpr uint32_t SYSCFG_MAX_SIZE = 0x4000u;
+constexpr uint32_t SYSCFG_HDR_SIZE = 24u;
+constexpr uint32_t SYSCFG_ENTRY_SIZE = 20u;
+
 static constexpr uint8_t LWVM_V2_UUID[16] = {
     0x6au,
     0x90u,
@@ -211,6 +215,11 @@ static hfs_btree_t g_hfs_cat;
 static char g_hfs_vol_name[64];
 static char g_path_work[512];
 static bool g_fs_ready;
+
+static uint8_t g_syscfg_buf[SYSCFG_MAX_SIZE];
+static uint32_t g_syscfg_len;
+static uint32_t g_syscfg_keys;
+static fs_syscfg_diag_t g_syscfg_diag;
 
 static void mem_zero(void *dst, uint32_t len)
 {
@@ -2129,19 +2138,290 @@ static bool hfs_open(void)
     return true;
 }
 
+// fpart syscfg
+static bool fpart_read_special_block(uint32_t blk,
+                                     uint32_t pages_per_blk,
+                                     const uint8_t sig[16],
+                                     uint8_t *out_data,
+                                     uint32_t max_len,
+                                     uint32_t *out_len,
+                                     uint32_t out_hdr_reserved[8])
+{
+    constexpr uint32_t HDR_SIZE = 0x38u;
+    uint32_t clean_pages = 0u;
+    uint32_t hw_errors = 0u;
+
+    for (uint32_t pg = 0u; pg < pages_per_blk && clean_pages < 3u && hw_errors < 2u; pg++) {
+        uint32_t nand_page = blk * pages_per_blk + pg;
+        uint32_t st = fmi_read_sectors_raw(0u, nand_page, 8u, g_scratch[0].b, g_meta_buf);
+        if (st == FMI_READ_BLANK) {
+            clean_pages++;
+            g_syscfg_diag.cnt_blank++;
+            continue;
+        }
+        if (st != FMI_READ_OK) {
+            hw_errors++;
+            g_syscfg_diag.cnt_err++;
+            continue;
+        }
+        g_syscfg_diag.cnt_ok++;
+
+        bool whitened = false;
+        if (!mem_eq(g_scratch[0].b, sig, 16u)) {
+            decrypt_data_words(
+                g_scratch[0].w, NAND_PAGE_WORDS, nand_page, 0u, DATA_AES_WHT_CBC_PPN);
+            if (!mem_eq(g_scratch[0].b, sig, 16u)) {
+                if (g_syscfg_diag.sample_blk == 0xffff'ffffu) {
+                    g_syscfg_diag.sample_blk = blk;
+                    g_syscfg_diag.sample_w0 = g_scratch[0].w[0];
+                }
+                continue;
+            }
+            whitened = true;
+        }
+
+        if (out_hdr_reserved != nullptr) {
+            for (uint32_t i = 0u; i < 8u; i++) {
+                out_hdr_reserved[i] = read_le32(g_scratch[0].b + 0x14u + i * 4u);
+            }
+        }
+
+        uint32_t flash_size = read_le32(g_scratch[0].b + 0x34u);
+        uint32_t to_copy = (flash_size < max_len) ? flash_size : max_len;
+        if (out_data == nullptr || to_copy == 0u) {
+            if (out_len != nullptr) {
+                *out_len = flash_size;
+            }
+            return true;
+        }
+
+        uint32_t first_take = NAND_PAGE_BYTES - HDR_SIZE;
+        if (first_take > to_copy) {
+            first_take = to_copy;
+        }
+        mem_copy(out_data, g_scratch[0].b + HDR_SIZE, first_take);
+        uint32_t copied = first_take;
+        uint32_t cur_pg = pg + 1u;
+
+        while (copied < to_copy && cur_pg < pages_per_blk) {
+            uint32_t np = blk * pages_per_blk + cur_pg;
+            if (fmi_read_sectors_raw(0u, np, 8u, g_scratch[0].b, g_meta_buf) != FMI_READ_OK) {
+                return false;
+            }
+            if (whitened) {
+                decrypt_data_words(g_scratch[0].w, NAND_PAGE_WORDS, np, 0u, DATA_AES_WHT_CBC_PPN);
+            }
+            uint32_t take = to_copy - copied;
+            if (take > NAND_PAGE_BYTES) {
+                take = NAND_PAGE_BYTES;
+            }
+            mem_copy(out_data + copied, g_scratch[0].b, take);
+            copied += take;
+            cur_pg++;
+        }
+
+        if (out_len != nullptr) {
+            *out_len = copied;
+        }
+        return copied == to_copy;
+    }
+
+    return false;
+}
+
+static bool fpart_try_syscfg_at(uint32_t blk, uint32_t pages_per_blk)
+{
+    static constexpr uint8_t UNIQUE_SIG[16] = {
+        'D',
+        'E',
+        'V',
+        'I',
+        'C',
+        'E',
+        'U',
+        'N',
+        'I',
+        'Q',
+        'U',
+        'E',
+        'I',
+        'N',
+        'F',
+        'O',
+    };
+
+    uint32_t got = 0u;
+    if (!fpart_read_special_block(
+            blk, pages_per_blk, UNIQUE_SIG, g_syscfg_buf, SYSCFG_MAX_SIZE, &got, nullptr)) {
+        return false;
+    }
+    g_syscfg_diag.uniq_blk = blk;
+    g_syscfg_diag.uniq_flash_sz = got;
+    if (got >= 4u) {
+        g_syscfg_diag.uniq_magic = read_le32(g_syscfg_buf);
+    }
+    if (got < SYSCFG_HDR_SIZE || read_le32(g_syscfg_buf) != (uint32_t)'SCfg') {
+        return false;
+    }
+
+    uint32_t sh_size = read_le32(g_syscfg_buf + 0x04u);
+    uint32_t sh_max = read_le32(g_syscfg_buf + 0x08u);
+    uint32_t key_cnt = read_le32(g_syscfg_buf + 0x14u);
+    if (sh_max > 0u && sh_max < got) {
+        got = sh_max;
+    }
+    if (sh_size < SYSCFG_HDR_SIZE || key_cnt == 0u ||
+        key_cnt > (got - SYSCFG_HDR_SIZE) / SYSCFG_ENTRY_SIZE) {
+        return false;
+    }
+
+    g_syscfg_len = got;
+    g_syscfg_keys = key_cnt;
+    return true;
+}
+
+static void fpart_load_syscfg(void)
+{
+    static constexpr uint8_t BBT_SIG[16] = {
+        'D',
+        'E',
+        'V',
+        'I',
+        'C',
+        'E',
+        'I',
+        'N',
+        'F',
+        'O',
+        'B',
+        'B',
+        'T',
+        0u,
+        0u,
+        0u,
+    };
+
+    uint32_t blocks_per_ce = read_le32(g_ptab + 0x210u);
+    if (blocks_per_ce == 0u || blocks_per_ce > 65536u) {
+        blocks_per_ce = NAND_BLOCKS_PER_CE;
+    }
+    uint32_t pages_per_blk = read_le32(g_ptab + 0x214u);
+    if (pages_per_blk == 0u || pages_per_blk > 1024u) {
+        pages_per_blk = NAND_PAGES_PER_BLOCK;
+    }
+
+    g_syscfg_diag.blocks_per_ce = blocks_per_ce;
+    g_syscfg_diag.pages_per_blk = pages_per_blk;
+    g_syscfg_diag.ce_split = g_ce_split_mode ? 1u : 0u;
+    g_syscfg_diag.bbt_blk = 0xffff'ffffu;
+    g_syscfg_diag.uniq_blk = 0xffff'ffffu;
+    g_syscfg_diag.sample_blk = 0xffff'ffffu;
+
+    uint32_t worst_last = (blocks_per_ce * 96u) / 100u;
+    bool checked_bbt = false;
+
+    for (uint32_t blk = blocks_per_ce; blk-- > worst_last;) {
+        if (fpart_try_syscfg_at(blk, pages_per_blk)) {
+            return;
+        }
+        if (!checked_bbt) {
+            uint32_t sp_blks[8] = {};
+            if (fpart_read_special_block(
+                    blk, pages_per_blk, BBT_SIG, nullptr, 0u, nullptr, sp_blks)) {
+                checked_bbt = true;
+                g_syscfg_diag.bbt_blk = blk;
+                g_syscfg_diag.bbt_sp2 = sp_blks[2];
+                g_syscfg_diag.bbt_sp3 = sp_blks[3];
+                for (uint32_t idx = 2u; idx <= 3u; idx++) {
+                    uint32_t ublk = sp_blks[idx] & 0xffffu;
+                    if (ublk < blocks_per_ce && fpart_try_syscfg_at(ublk, pages_per_blk)) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // api
 bool fs_init(void)
 {
     g_fs_ready = false;
+    g_syscfg_len = 0u;
+    g_syscfg_keys = 0u;
+    mem_zero(&g_syscfg_diag, (uint32_t)sizeof(g_syscfg_diag));
     g_jnl_blk_cnt = 0u;
     g_jnl_pool_used = 0u;
     g_fs_ready = h2fmi_hw_init() && fpart_init() && vsvfl_init() && yaftl_open() && lwvm_open() &&
                  hfs_open();
+    if (g_fs_ready) {
+        fpart_load_syscfg();
+    }
     return g_fs_ready;
 }
 
 bool fs_is_ready(void) { return g_fs_ready; }
 uint32_t fs_nand_readid(void) { return g_nand_readid; }
+
+uint32_t fs_syscfg_key_count(void) { return g_syscfg_keys; }
+
+bool fs_syscfg_find(uint32_t tag, const void **out_data, uint32_t *out_size)
+{
+    for (uint32_t i = 0u; i < g_syscfg_keys; i++) {
+        uint32_t off = SYSCFG_HDR_SIZE + i * SYSCFG_ENTRY_SIZE;
+        if (off + SYSCFG_ENTRY_SIZE > g_syscfg_len) {
+            break;
+        }
+        uint32_t etag = read_le32(g_syscfg_buf + off);
+        if (etag == (uint32_t)'CNTB') {
+            uint32_t rtag = read_le32(g_syscfg_buf + off + 4u);
+            uint32_t dsz = read_le32(g_syscfg_buf + off + 8u);
+            uint32_t doff = read_le32(g_syscfg_buf + off + 12u);
+            if (rtag == tag) {
+                if (doff > g_syscfg_len || dsz > g_syscfg_len - doff) {
+                    return false;
+                }
+                if (out_data != nullptr) {
+                    *out_data = g_syscfg_buf + doff;
+                }
+                if (out_size != nullptr) {
+                    *out_size = dsz;
+                }
+                return true;
+            }
+        } else if (etag == tag) {
+            if (out_data != nullptr) {
+                *out_data = g_syscfg_buf + off + 4u;
+            }
+            if (out_size != nullptr) {
+                *out_size = 16u;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t fs_syscfg_copy(uint32_t tag, void *dst, uint32_t max_len)
+{
+    const void *src = nullptr;
+    uint32_t sz = 0u;
+    if (!fs_syscfg_find(tag, &src, &sz) || src == nullptr) {
+        return 0u;
+    }
+    uint32_t take = (sz < max_len) ? sz : max_len;
+    if (dst != nullptr && take > 0u) {
+        mem_copy(dst, src, take);
+    }
+    return take;
+}
+
+void fs_syscfg_get_diag(fs_syscfg_diag_t *out)
+{
+    if (out != nullptr) {
+        *out = g_syscfg_diag;
+    }
+}
 
 bool fs_get_info(fs_info_t *out)
 {
