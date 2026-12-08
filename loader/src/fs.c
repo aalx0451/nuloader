@@ -43,6 +43,19 @@ constexpr uint32_t LWVM_MAX_CHUNKS = 1024u;
 constexpr uint32_t HFS_MAX_EXTENTS = 8u;
 constexpr uint32_t HFS_SYMLINK_MAX_DEPTH = 8u;
 
+constexpr uint32_t HFS_VOL_ATTR_JOURNALED = 1u << 13;
+constexpr uint32_t HFS_JIB_IN_FS = 1u << 0;
+constexpr uint32_t HFS_JIB_OTHER_DEV = 1u << 1;
+constexpr uint32_t HFS_JIB_NEED_INIT = 1u << 2;
+
+constexpr uint32_t JNL_HDR_MAGIC = 0x4a4e'4c78u;
+constexpr uint32_t JNL_ENDIAN_MAGIC = 0x1234'5678u;
+constexpr uint32_t BLHDR_CHECK_CHECKSUMS = 1u << 0;
+constexpr uint32_t JNL_MAX_BLKS = 2048u;
+constexpr uint32_t JNL_POOL_SIZE = 2u * 1024u * 1024u;
+constexpr uint32_t JNL_BLHDR_CAP = 8192u;
+constexpr uint32_t JNL_TMP_CAP = 16384u;
+
 static constexpr uint8_t LWVM_V2_UUID[16] = {
     0x6au,
     0x90u,
@@ -90,6 +103,12 @@ typedef struct {
     uint32_t vb;
     uint32_t age;
 } vb_scan_t;
+
+typedef struct {
+    uint64_t off;
+    uint32_t size;
+    uint32_t pool_off;
+} jnl_blk_t;
 
 typedef struct {
     uint64_t size;
@@ -177,6 +196,13 @@ static uint64_t g_lwvm_part_size;
 static uint32_t g_lwvm_chunk_bits = 26u;
 static uint16_t g_lwvm_part_chunks[LWVM_MAX_CHUNKS];
 static uint32_t g_lwvm_num_part_chunks;
+
+static jnl_blk_t g_jnl_blks[JNL_MAX_BLKS];
+static uint8_t g_jnl_pool[JNL_POOL_SIZE];
+static uint32_t g_jnl_blk_cnt;
+static uint32_t g_jnl_pool_used;
+static uint8_t g_jnl_blhdr_buf[JNL_BLHDR_CAP];
+static uint8_t g_jnl_tmp_blk[JNL_TMP_CAP];
 
 static uint32_t g_hfs_block_size = 8192u;
 static uint8_t g_hfs_key_cmp = 0xcfu;
@@ -1386,6 +1412,265 @@ static bool lwvm_read_part(uint64_t off, uint32_t len, void *dst)
     return true;
 }
 
+// hfs+ journal replay
+static inline uint16_t jnl_u16(const uint8_t *p, bool be)
+{
+    return be ? read_be16(p) : read_le16(p);
+}
+static inline uint32_t jnl_u32(const uint8_t *p, bool be)
+{
+    return be ? read_be32(p) : read_le32(p);
+}
+static inline uint64_t jnl_u64(const uint8_t *p, bool be)
+{
+    return be ? read_be64(p) : read_le64(p);
+}
+
+static uint32_t jnl_calc_checksum(const uint8_t *ptr, uint32_t len)
+{
+    uint32_t cksum = 0u;
+    for (uint32_t i = 0u; i < len; i++) {
+        cksum = (cksum << 8) ^ (cksum + ptr[i]);
+    }
+    return ~cksum;
+}
+
+static bool jnl_ring_read(uint64_t jnl_base_off,
+                          uint64_t jh_size,
+                          uint32_t jhdr_size,
+                          uint64_t *cur,
+                          uint32_t len,
+                          void *dst)
+{
+    uint8_t *out = (uint8_t *)dst;
+    uint64_t pos = *cur;
+    while (len > 0u) {
+        if (pos >= jh_size)
+            pos = (uint64_t)jhdr_size;
+        uint64_t avail = jh_size - pos;
+        uint32_t take = (avail > len) ? len : (uint32_t)avail;
+        if (!lwvm_read_part(jnl_base_off + pos, take, out))
+            return false;
+        out += take;
+        pos += take;
+        len -= take;
+    }
+    if (pos >= jh_size)
+        pos = (uint64_t)jhdr_size;
+    *cur = pos;
+    return true;
+}
+
+static bool jnl_put_block(uint64_t off, uint32_t size, const uint8_t *data)
+{
+    for (uint32_t i = 0u; i < g_jnl_blk_cnt; i++) {
+        if (g_jnl_blks[i].off == off && g_jnl_blks[i].size == size) {
+            uint32_t poff = g_jnl_blks[i].pool_off;
+            mem_copy(g_jnl_pool + poff, data, size);
+            for (uint32_t j = i; j + 1u < g_jnl_blk_cnt; j++) {
+                g_jnl_blks[j] = g_jnl_blks[j + 1u];
+            }
+            g_jnl_blks[g_jnl_blk_cnt - 1u] = (jnl_blk_t){
+                .off = off,
+                .size = size,
+                .pool_off = poff,
+            };
+            return true;
+        }
+    }
+    if (g_jnl_blk_cnt >= JNL_MAX_BLKS || size > JNL_POOL_SIZE - g_jnl_pool_used)
+        return false;
+    uint32_t poff = g_jnl_pool_used;
+    mem_copy(g_jnl_pool + poff, data, size);
+    g_jnl_pool_used += size;
+    g_jnl_blks[g_jnl_blk_cnt++] = (jnl_blk_t){
+        .off = off,
+        .size = size,
+        .pool_off = poff,
+    };
+    return true;
+}
+
+static void hfs_replay_journal(const uint8_t vh[512])
+{
+    g_jnl_blk_cnt = 0u;
+    g_jnl_pool_used = 0u;
+
+    uint32_t attrs = read_be32(vh + 0x04u);
+    uint32_t jib_blk = read_be32(vh + 0x0cu);
+    if ((attrs & HFS_VOL_ATTR_JOURNALED) == 0u || jib_blk == 0u)
+        return;
+
+    uint8_t jib[180];
+    if (!lwvm_read_part((uint64_t)jib_blk * g_hfs_block_size, (uint32_t)sizeof(jib), jib))
+        return;
+
+    uint32_t jib_flags = read_be32(jib + 0x00u);
+    if ((jib_flags & HFS_JIB_IN_FS) == 0u || (jib_flags & (HFS_JIB_OTHER_DEV | HFS_JIB_NEED_INIT)))
+        return;
+
+    uint64_t jnl_off = read_be64(jib + 0x24u);
+    uint64_t jnl_size = read_be64(jib + 0x2cu);
+    if (jnl_off > g_lwvm_part_size || jnl_size < 4096ull || jnl_size > g_lwvm_part_size - jnl_off)
+        return;
+
+    uint8_t jh_raw[44];
+    if (!lwvm_read_part(jnl_off, (uint32_t)sizeof(jh_raw), jh_raw))
+        return;
+
+    bool jnl_be = false;
+    if (read_le32(jh_raw) == JNL_HDR_MAGIC && read_le32(jh_raw + 4u) == JNL_ENDIAN_MAGIC) {
+        jnl_be = false;
+    } else if (read_be32(jh_raw) == JNL_HDR_MAGIC && read_be32(jh_raw + 4u) == JNL_ENDIAN_MAGIC) {
+        jnl_be = true;
+    } else {
+        return;
+    }
+
+    uint64_t start = jnl_u64(jh_raw + 0x08u, jnl_be);
+    uint64_t end = jnl_u64(jh_raw + 0x10u, jnl_be);
+    uint64_t jh_size = jnl_u64(jh_raw + 0x18u, jnl_be);
+    uint32_t blhdr_size = jnl_u32(jh_raw + 0x20u, jnl_be);
+    uint32_t jh_cksum = jnl_u32(jh_raw + 0x24u, jnl_be);
+    uint32_t jhdr_size = jnl_u32(jh_raw + 0x28u, jnl_be);
+
+    jh_raw[0x24] = 0u;
+    jh_raw[0x25] = 0u;
+    jh_raw[0x26] = 0u;
+    jh_raw[0x27] = 0u;
+    if (jnl_calc_checksum(jh_raw, (uint32_t)sizeof(jh_raw)) != jh_cksum)
+        return;
+
+    if (jh_size != jnl_size || jhdr_size < 512u || jhdr_size > JNL_BLHDR_CAP ||
+        (jhdr_size & (jhdr_size - 1u)) != 0u || blhdr_size < 32u || blhdr_size > JNL_BLHDR_CAP ||
+        start < jhdr_size || start >= jh_size || end < jhdr_size || end >= jh_size) {
+        return;
+    }
+
+    if (start == end)
+        return;
+
+    uint64_t remaining = (start < end) ? (end - start) : ((jh_size - start) + (end - jhdr_size));
+    uint64_t cur = start;
+
+    while (remaining >= blhdr_size) {
+        if (!jnl_ring_read(jnl_off, jh_size, jhdr_size, &cur, blhdr_size, g_jnl_blhdr_buf))
+            break;
+        remaining -= blhdr_size;
+
+        uint16_t max_blocks = jnl_u16(g_jnl_blhdr_buf + 0x00u, jnl_be);
+        uint16_t num_blocks = jnl_u16(g_jnl_blhdr_buf + 0x02u, jnl_be);
+        uint32_t bytes_used = jnl_u32(g_jnl_blhdr_buf + 0x04u, jnl_be);
+        uint32_t bl_cksum = jnl_u32(g_jnl_blhdr_buf + 0x08u, jnl_be);
+        uint32_t bl_flags = jnl_u32(g_jnl_blhdr_buf + 0x0cu, jnl_be);
+
+        g_jnl_blhdr_buf[0x08] = 0u;
+        g_jnl_blhdr_buf[0x09] = 0u;
+        g_jnl_blhdr_buf[0x0a] = 0u;
+        g_jnl_blhdr_buf[0x0b] = 0u;
+        if (jnl_calc_checksum(g_jnl_blhdr_buf, 32u) != bl_cksum)
+            break;
+
+        if (num_blocks == 0u || num_blocks > max_blocks ||
+            16u + (uint32_t)num_blocks * 16u > blhdr_size || bytes_used < blhdr_size) {
+            break;
+        }
+
+        uint32_t data_bytes = bytes_used - blhdr_size;
+        if ((uint64_t)data_bytes > remaining)
+            break;
+
+        uint64_t data_start = cur;
+        uint64_t probe_cur = data_start;
+        uint32_t sum_bsize = 0u;
+        bool valid = true;
+
+        for (uint16_t i = 1u; i < num_blocks; i++) {
+            const uint8_t *bi = g_jnl_blhdr_buf + 16u + (uint32_t)i * 16u;
+            uint64_t bnum = jnl_u64(bi + 0x00u, jnl_be);
+            uint32_t bsize = jnl_u32(bi + 0x08u, jnl_be);
+            uint32_t bcksum = jnl_u32(bi + 0x0cu, jnl_be);
+
+            if (bsize > JNL_TMP_CAP || bsize > data_bytes - sum_bsize) {
+                valid = false;
+                break;
+            }
+            if (bnum != 0xffff'ffff'ffff'ffffull) {
+                if (bnum > g_lwvm_part_size / jhdr_size) {
+                    valid = false;
+                    break;
+                }
+                uint64_t boff = bnum * (uint64_t)jhdr_size;
+                if (boff > g_lwvm_part_size || (uint64_t)bsize > g_lwvm_part_size - boff) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!jnl_ring_read(jnl_off, jh_size, jhdr_size, &probe_cur, bsize, g_jnl_tmp_blk)) {
+                valid = false;
+                break;
+            }
+            if ((bl_flags & BLHDR_CHECK_CHECKSUMS) && bnum != 0xffff'ffff'ffff'ffffull &&
+                jnl_calc_checksum(g_jnl_tmp_blk, bsize) != bcksum) {
+                valid = false;
+                break;
+            }
+            sum_bsize += bsize;
+        }
+
+        if (!valid || sum_bsize != data_bytes)
+            break;
+
+        uint64_t apply_cur = data_start;
+        for (uint16_t i = 1u; i < num_blocks; i++) {
+            const uint8_t *bi = g_jnl_blhdr_buf + 16u + (uint32_t)i * 16u;
+            uint64_t bnum = jnl_u64(bi + 0x00u, jnl_be);
+            uint32_t bsize = jnl_u32(bi + 0x08u, jnl_be);
+
+            if (!jnl_ring_read(jnl_off, jh_size, jhdr_size, &apply_cur, bsize, g_jnl_tmp_blk)) {
+                valid = false;
+                break;
+            }
+            if (bnum != 0xffff'ffff'ffff'ffffull && bsize > 0u) {
+                uint64_t boff = bnum * (uint64_t)jhdr_size;
+                if (!jnl_put_block(boff, bsize, g_jnl_tmp_blk)) {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if (!valid)
+            break;
+
+        cur = probe_cur;
+        remaining -= data_bytes;
+    }
+}
+
+static bool hfs_read_part(uint64_t off, uint32_t len, void *dst)
+{
+    if (!lwvm_read_part(off, len, dst))
+        return false;
+    if (g_jnl_blk_cnt == 0u || len == 0u)
+        return true;
+
+    uint8_t *out = (uint8_t *)dst;
+    uint64_t req_end = off + len;
+    for (uint32_t i = 0u; i < g_jnl_blk_cnt; i++) {
+        uint64_t b_start = g_jnl_blks[i].off;
+        uint64_t b_end = b_start + g_jnl_blks[i].size;
+        if (b_end <= off || b_start >= req_end)
+            continue;
+        uint64_t ov_start = (b_start > off) ? b_start : off;
+        uint64_t ov_end = (b_end < req_end) ? b_end : req_end;
+        uint32_t copy_len = (uint32_t)(ov_end - ov_start);
+        mem_copy(out + (uint32_t)(ov_start - off),
+                 g_jnl_pool + g_jnl_blks[i].pool_off + (uint32_t)(ov_start - b_start),
+                 copy_len);
+    }
+    return true;
+}
+
 // hfs+
 static void hfs_parse_fork(const uint8_t *p, uint32_t file_id, hfs_entry_t *out)
 {
@@ -1543,7 +1828,7 @@ static bool hfs_read_fork_range(uint32_t file_id,
         uint64_t disk_off = (uint64_t)(ext.start_block + rel) * g_hfs_block_size + in_blk;
         uint64_t avail = (uint64_t)(ext.block_count - rel) * g_hfs_block_size - in_blk;
         uint32_t take = (avail > len) ? len : (uint32_t)avail;
-        if (!lwvm_read_part(disk_off, take, out))
+        if (!hfs_read_part(disk_off, take, out))
             return false;
 
         out += take;
@@ -1804,6 +2089,18 @@ static bool hfs_open(void)
     if (g_hfs_block_size == 0u)
         return false;
 
+    hfs_replay_journal(vh);
+    if (g_jnl_blk_cnt > 0u) {
+        if (!hfs_read_part(0x400ull, (uint32_t)sizeof(vh), vh))
+            return false;
+        sig = read_be16(vh);
+        if (sig != 0x482bu && sig != 0x4858u)
+            return false;
+        g_hfs_block_size = read_be32(vh + 0x28u);
+        if (g_hfs_block_size == 0u)
+            return false;
+    }
+
     hfs_open_btree(vh + 0xc0u, 3u, &g_hfs_ext, hdr_node);
     if (!hfs_open_btree(vh + 0x110u, 4u, &g_hfs_cat, hdr_node) || g_hfs_cat.node_size == 0u ||
         g_hfs_cat.node_size > NAND_PAGE_BYTES) {
@@ -1836,6 +2133,8 @@ static bool hfs_open(void)
 bool fs_init(void)
 {
     g_fs_ready = false;
+    g_jnl_blk_cnt = 0u;
+    g_jnl_pool_used = 0u;
     g_fs_ready = h2fmi_hw_init() && fpart_init() && vsvfl_init() && yaftl_open() && lwvm_open() &&
                  hfs_open();
     return g_fs_ready;
