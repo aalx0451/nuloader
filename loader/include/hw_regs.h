@@ -193,6 +193,8 @@ constexpr uint32_t MIPI_REG_PKTHDR = 0x34u;
 constexpr uint32_t MIPI_REG_FIFO_40 = 0x40u;
 constexpr uint32_t MIPI_REG_FIFO_44 = 0x44u;
 constexpr uint32_t MIPI_REG_PLLCTRL = 0x4cu;
+constexpr uint32_t MIPI_REG_INTSRC = 0x2cu;
+constexpr uint32_t MIPI_REG_RXFIFO = 0x3cu;
 
 // CDMA & FMI PMGR
 constexpr uint32_t PMGR_CLK_CDMA = 0x1eu;
