@@ -2,6 +2,7 @@
 #include <config.h>
 #include <io.h>
 #include <menu.h>
+#include <mmu.h>
 
 static loader_cfg_t g_cfg;
 static boot_entry_t g_entries[MAX_BOOT_ENTRIES];
@@ -10,6 +11,7 @@ static boot_entry_t g_entries[MAX_BOOT_ENTRIES];
 
 void nuloader_main(void)
 {
+    mmu_init();
     io_init();
     io_set_backlight(true, IO_BL_LEVEL_MAX);
 

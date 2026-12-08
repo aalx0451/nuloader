@@ -106,10 +106,42 @@ boot_trampoline:
 .Lno_dcache_clean:
     tst     r11, #1
     beq     .Lkeep_sctlr
-    bic     r0, r0, #5               @ clear C and M
+
+    bic     r0, r0, #4               @ clear SCTLR.C
     mcr     p15, 0, r0, c1, c0, 0
     dsb     sy
     isb
+
+    mov     r1, #0
+    mcr     p15, 2, r1, c0, c0, 0    @ CSSELR = L1 D-cache
+    isb
+    mrc     p15, 1, r1, c0, c0, 0    @ CCSIDR
+    and     r2, r1, #7
+    add     r2, r2, #4
+    ubfx    r3, r1, #3, #10
+    clz     r4, r3
+    ubfx    r5, r1, #13, #15
+.Lway_loop:
+    mov     r6, r5
+.Lset_loop:
+    lsl     r11, r3, r4
+    lsl     r1, r6, r2
+    orr     r11, r11, r1
+    mcr     p15, 0, r11, c7, c14, 2  @ DCCISW
+    subs    r6, r6, #1
+    bge     .Lset_loop
+    subs    r3, r3, #1
+    bge     .Lway_loop
+    dsb     sy
+
+    bic     r0, r0, #0x1800          @ clear SCTLR.I | SCTLR.Z
+    bic     r0, r0, #1               @ clear SCTLR.M
+    mcr     p15, 0, r0, c1, c0, 0
+    dsb     sy
+    isb
+
+    mov     r1, #0
+    mcr     p15, 0, r1, c8, c7, 0    @ TLBIALL
 
 .Lkeep_sctlr:
     mov     r0, #0
