@@ -2,7 +2,12 @@
 
 #include <stdint.h>
 
-// PMGR
+// CHIPID
+constexpr uintptr_t CHIPID_BASE = 0x3f50'0000u;
+constexpr uint32_t CHIPID_ECIDLO = 0x10u;
+constexpr uint32_t CHIPID_ECIDHI = 0x14u;
+
+// PMGR Base
 constexpr uintptr_t PMGR_BASE = 0x3f10'0000u;
 constexpr uint32_t PMGR_CLK_OFFSET = 0x0038u;
 constexpr uint32_t PMGR_PS_OFFSET = 0x1000u;
@@ -16,9 +21,83 @@ constexpr uint32_t PMGR_PS_RESET = (1u << 31);
 constexpr uint32_t PMGR_CLK_ENABLE = (1u << 31);
 constexpr uint32_t PMGR_CLK_PENDING = (1u << 30);
 
+constexpr uint32_t PMGR_PS_CPU0 = 0x02u;
+constexpr uint32_t PMGR_PS_CPU1 = 0x03u;
+constexpr uint32_t PMGR_PS_SCU = 0x04u;
+constexpr uint32_t PMGR_PS_L2RAM0 = 0x05u;
+constexpr uint32_t PMGR_PS_L2RAM1 = 0x06u;
+constexpr uint32_t PMGR_PS_CPU_REGS = 0x07u;
 constexpr uint32_t PMGR_PS_I2C0 = 0x46u;
 constexpr uint32_t PMGR_CLK_I2C0_A = 0x12u;
 constexpr uint32_t PMGR_CLK_I2C0_B = 0x27u;
+
+// PLL Registers & Clocks
+constexpr uint32_t PMGR_PLL0_CTL = 0x0000u;
+constexpr uint32_t PMGR_PLL0_PARAM = 0x0004u;
+constexpr uint32_t PMGR_PLL1_CTL = 0x0008u;
+constexpr uint32_t PMGR_PLL1_PARAM = 0x000cu;
+constexpr uint32_t PMGR_PLL2_CTL = 0x0010u;
+constexpr uint32_t PMGR_PLL2_PARAM = 0x0014u;
+constexpr uint32_t PMGR_PLL3_OFFSET = 0x0018u;
+constexpr uint32_t PMGR_PLL3_PARAM = 0x001cu;
+constexpr uint32_t PMGR_PLL_GATES = 0x0030u;
+constexpr uint32_t PMGR_DOUBLER_CTL = 0x0034u;
+
+constexpr uint32_t PMGR_PLL_ENABLE = (1u << 31);
+constexpr uint32_t PMGR_PLL_EXT_BYPASS = (1u << 30);
+constexpr uint32_t PMGR_PLL_REAL_LOCK = (1u << 29);
+constexpr uint32_t PMGR_PLL_LOAD = (1u << 27);
+constexpr uint32_t PMGR_PLL_BYPASS = (1u << 23);
+constexpr uint32_t PMGR_PLL_BYPASS_MASK = 0x4080'0000u;
+constexpr uint32_t PMGR_PLL_BYPASS_HZ = 24'000'000u;
+constexpr uint64_t PMGR_PLL_REF_HZ = 48'000'000ull;
+
+constexpr uint32_t PMGR_CPU_CLK_CFG = 0x0038u;
+constexpr uint32_t PMGR_MCU_FIXED_CLK_CFG = 0x003cu;
+constexpr uint32_t PMGR_MCU_CLK_CFG = 0x0040u;
+constexpr uint32_t PMGR_PCLK1_CLK_CFG = 0x0044u;
+constexpr uint32_t PMGR_PREDIV0_CLK_CFG = 0x0048u;
+constexpr uint32_t PMGR_PREDIV1_CLK_CFG = 0x004cu;
+constexpr uint32_t PMGR_PREDIV2_CLK_CFG = 0x0050u;
+constexpr uint32_t PMGR_HPERFRT_CLK_CFG = 0x00a4u;
+constexpr uint32_t PMGR_HPERFNRT_CLK_CFG = 0x00b0u;
+constexpr uint32_t PMGR_IOP_CLK_CFG = 0x00b8u;
+constexpr uint32_t PMGR_CDIO_CLK_CFG = 0x00bcu;
+constexpr uint32_t PMGR_LPERFS_CLK_CFG = 0x00c0u;
+constexpr uint32_t PMGR_PCLK0_CLK_CFG = 0x00c4u;
+constexpr uint32_t PMGR_PCLK2_CLK_CFG = 0x00c8u;
+constexpr uint32_t PMGR_PCLK3_CLK_CFG = 0x00ccu;
+
+constexpr uint32_t PMGR_PERF_STATE_BASE = 0x0200u;
+constexpr uint32_t PMGR_PERF_STATE_CTL = 0x0300u;
+constexpr uint32_t PMGR_PERF_STATE_PENDING = 0x00ff'0000u;
+
+constexpr uint32_t PMGR_CPU_CFG = 0x1180u;
+constexpr uint32_t PMGR_PWR_GATE_CTL_SET = 0x1200u;
+constexpr uint32_t PMGR_PWR_GATE_CTL_CLR = 0x1204u;
+constexpr uint32_t PMGR_CORE_OFFLINE_SET = 0x1210u;
+constexpr uint32_t PMGR_CORE_OFFLINE_CLR = 0x1214u;
+constexpr uint32_t PMGR_WAKE_CORES = 0x1220u;
+constexpr uint32_t PMGR_PWR_GATE_TIME_BASE = 0x1238u;
+
+constexpr uint32_t PMGR_EMA_CTL_CPU = 0x2100u;
+constexpr uint32_t PMGR_EMA_CTL_SOC = 0x2104u;
+constexpr uint32_t PMGR_EMA_CTL_SPIN = (1u << 16);
+
+constexpr uint32_t PMGR_SCRATCH0 = 0x6000u;
+constexpr uint32_t PMGR_SCRATCH1 = 0x6004u;
+
+constexpr uint32_t PMGR_CLK_DIV_MASK = 0x1fu;
+constexpr uint32_t PMGR_CLK_VID0 = 0x09u;
+constexpr uint32_t PMGR_CLK_VID1 = 0x0au;
+constexpr uint32_t PMGR_CLK_DISP_DIV2 = 0x12u;
+constexpr uint32_t PMGR_CLK_MIPI = 0x14u;
+
+constexpr uint32_t PMGR_PS_PERIPH_RT_A = 0x11u;
+constexpr uint32_t PMGR_PS_CLCD_A = 0x15u;
+constexpr uint32_t PMGR_PS_PERIPH_RT_B = 0x17u;
+constexpr uint32_t PMGR_PS_MIPI_DSI = 0x18u;
+constexpr uint32_t PMGR_PS_CLCD_B = 0x19u;
 
 // WDT
 constexpr uintptr_t WDT_BASE = 0x3f10'3020u;
@@ -85,7 +164,11 @@ constexpr uint32_t I2C_RX_DATA_MASK = 0x00ffu;
 
 // PMU
 constexpr uint8_t PMU_I2C_ADDR = 0x3cu;
+constexpr uint8_t PMU_REG_SYS_CTL2 = 0x1cu;
 constexpr uint8_t PMU_REG_BANK = 0x1eu;
+constexpr uint8_t PMU_REG_BUCK0 = 0x29u;
+constexpr uint8_t PMU_REG_BUCK2 = 0x2bu;
+constexpr uint8_t PMU_REG_BUCK_DWI = 0x3bu;
 constexpr uint8_t PMU_REG_BL_MSB = 0xd0u;
 constexpr uint8_t PMU_REG_BL_LSB = 0xd1u;
 constexpr uint8_t PMU_REG_BL_EN = 0xd2u;
@@ -104,25 +187,6 @@ constexpr uint32_t DISPLAY_HSYNC = 135u;
 constexpr uint32_t DISPLAY_VFP = 10u;
 constexpr uint32_t DISPLAY_VBP = 10u;
 constexpr uint32_t DISPLAY_VSYNC = 12u;
-
-// PLL
-constexpr uint32_t PMGR_PLL3_OFFSET = 0x0018u;
-constexpr uint32_t PMGR_PLL_ENABLE = (1u << 31);
-constexpr uint32_t PMGR_PLL_BYPASS_MASK = 0x4080'0000u;
-constexpr uint32_t PMGR_PLL_BYPASS_HZ = 24'000'000u;
-constexpr uint64_t PMGR_PLL_REF_HZ = 48'000'000ull;
-
-constexpr uint32_t PMGR_CLK_DIV_MASK = 0x1fu;
-constexpr uint32_t PMGR_CLK_VID0 = 0x09u;
-constexpr uint32_t PMGR_CLK_VID1 = 0x0au;
-constexpr uint32_t PMGR_CLK_DISP_DIV2 = 0x12u;
-constexpr uint32_t PMGR_CLK_MIPI = 0x14u;
-
-constexpr uint32_t PMGR_PS_PERIPH_RT_A = 0x11u;
-constexpr uint32_t PMGR_PS_CLCD_A = 0x15u;
-constexpr uint32_t PMGR_PS_PERIPH_RT_B = 0x17u;
-constexpr uint32_t PMGR_PS_MIPI_DSI = 0x18u;
-constexpr uint32_t PMGR_PS_CLCD_B = 0x19u;
 
 // DisplayPipe
 constexpr uintptr_t DP_BASE = 0x3a10'0000u;
