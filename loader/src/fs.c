@@ -35,7 +35,7 @@ constexpr uint32_t FMI_READ_ERR = 2u;
 constexpr uint32_t VFL_PAGES_PER_VB = NAND_PAGES_PER_BLOCK * NAND_NUM_BANKS;
 constexpr uint32_t MAX_VBS = 4096u;
 constexpr uint32_t MAX_INDEX_PAGES = 4096u;
-constexpr uint32_t YAFTL_OV_CAP = 16384u;
+constexpr uint32_t YAFTL_OV_CAP = 131072u;
 constexpr uint32_t IDX_CACHE_SLOTS = 4u;
 constexpr uint32_t LPN_CACHE_SLOTS = 8u;
 constexpr uint32_t LWVM_MAX_CHUNKS = 1024u;
@@ -147,6 +147,7 @@ static int32_t g_data_aes_mode = -1;
 
 static uint32_t g_whiten_tbl[256];
 static bool g_ce_split_mode;
+static uint32_t g_nand_readid;
 
 static uint8_t g_ptab[NAND_BOOTPAGE_BYTES];
 static uint32_t g_fsys_blk_off;
@@ -746,6 +747,8 @@ static uint32_t fmi_read_sectors_whiten(uint32_t ce,
 
 static bool h2fmi_hw_init(void)
 {
+    g_nand_readid = 0u;
+
     pmgr_ps_enable(PMGR_PS_CDMA);
     pmgr_ps_enable(PMGR_PS_FMI0);
     pmgr_ps_enable(PMGR_PS_FMI0_BCH);
@@ -774,8 +777,12 @@ static bool h2fmi_hw_init(void)
     for (uint32_t bus = 0u; bus < NAND_NUM_BUSES; bus++) {
         for (uint32_t pin = 0u; pin < NAND_CES_PER_BUS; pin++) {
             uint8_t id[8] = {};
-            if (fmi_read_id(bus, pin, id) && id[0] != 0x00u && id[0] != 0xffu)
+            if (fmi_read_id(bus, pin, id) && id[0] != 0x00u && id[0] != 0xffu) {
+                if (found == 0u) {
+                    g_nand_readid = read_le32(id);
+                }
                 found++;
+            }
         }
         mmio_write32(fmi_base(bus) + FMI_FMC_OFF + FMC_REG_IF_CTRL, NAND_IF_CTRL_NORMAL);
     }
@@ -951,7 +958,7 @@ static bool vsvfl_init(void)
 
 static uint32_t vsvfl_remap_block(uint32_t ce, uint32_t t_blk)
 {
-    uint32_t avail_per_plane = g_fsys_blk_depth / NAND_BANKS_PER_CE;
+    uint32_t avail_per_plane = NAND_BLOCKS_PER_CE / NAND_BANKS_PER_CE;
     if (avail_per_plane <= g_vfl_good_blks_per_plane)
         return t_blk;
 
@@ -963,8 +970,9 @@ static uint32_t vsvfl_remap_block(uint32_t ce, uint32_t t_blk)
     const uint8_t *tbl = g_vfl_cxt[ce] + 0x26u;
     for (uint32_t i = 0u; i < num_spares; i++) {
         if (read_le16(tbl + i * 2u) == t_blk) {
-            return (i / spare_per_plane) * avail_per_plane + g_vfl_good_blks_per_plane +
-                   (i % spare_per_plane);
+            uint32_t bank = i / spare_per_plane;
+            uint32_t off = i % spare_per_plane;
+            return ((g_vfl_good_blks_per_plane + off) << 1) | bank;
         }
     }
     return t_blk;
@@ -1129,7 +1137,7 @@ static bool yaftl_open(void)
         }
     }
 
-    vb_scan_t top_closed[2];
+    vb_scan_t top_closed[16];
     uint32_t top_closed_cnt = 0u;
 
     for (uint32_t i = 0u; i < data_cnt; i++) {
@@ -1150,10 +1158,14 @@ static bool yaftl_open(void)
             }
         } else if (st == FMI_READ_OK && (g_meta_buf[9] & 0x08u)) {
             uint32_t age = read_le32(g_meta_buf + 4u);
-            if (top_closed_cnt < 2u) {
+            if (top_closed_cnt < 16u) {
                 top_closed[top_closed_cnt++] = (vb_scan_t){.vb = vb, .age = age};
             } else {
-                uint32_t m = (top_closed[1].age < top_closed[0].age) ? 1u : 0u;
+                uint32_t m = 0u;
+                for (uint32_t k = 1u; k < 16u; k++) {
+                    if (top_closed[k].age < top_closed[m].age)
+                        m = k;
+                }
                 if (age > top_closed[m].age)
                     top_closed[m] = (vb_scan_t){.vb = vb, .age = age};
             }
@@ -1161,8 +1173,8 @@ static bool yaftl_open(void)
     }
 
     sort_vbs_asc(top_closed, top_closed_cnt);
-    for (uint32_t i = top_closed_cnt; i > 0u; i--) {
-        uint32_t base_vpn = top_closed[i - 1u].vb * VFL_PAGES_PER_VB;
+    for (uint32_t i = top_closed_cnt; i-- > 0u;) {
+        uint32_t base_vpn = top_closed[i].vb * VFL_PAGES_PER_VB;
         uint32_t bage = 0u;
         if (yaftl_read_btoc(base_vpn + data_pages_per_vb, &bage)) {
             for (uint32_t p = 0u; p < data_pages_per_vb; p++) {
@@ -1823,6 +1835,7 @@ bool fs_init(void)
 }
 
 bool fs_is_ready(void) { return g_fs_ready; }
+uint32_t fs_nand_readid(void) { return g_nand_readid; }
 
 bool fs_get_info(fs_info_t *out)
 {
