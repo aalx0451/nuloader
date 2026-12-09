@@ -313,6 +313,12 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
                 out->quiesce_display = b;
                 out->has_quiesce_display = true;
             }
+        } else if (config_str_eq_ci(key, "debug") || config_str_eq_ci(key, "debug-enabled") ||
+                   config_str_eq_ci(key, "debug_enabled")) {
+            bool b = false;
+            if (cfg_parse_bool(val, &b)) {
+                out->debug = b;
+            }
         }
     }
 
