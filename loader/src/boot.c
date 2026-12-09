@@ -402,6 +402,7 @@ static bool boot_xnu(const boot_entry_t *entry)
         boot_error("DeviceTree patch failed");
         return false;
     }
+    dt_set_debug_enabled(&dt, entry->debug);
     if (!dt_add_memory_map(&dt, "DeviceTree", dt_phys, dt_alloc_size)) {
         boot_error("memory-map full (DeviceTree)");
         return false;

@@ -19,6 +19,8 @@ typedef struct {
     bool has_entry_addr;
     bool quiesce_display;
     bool has_quiesce_display;
+    bool debug;
+    uint8_t pad[3];
     char id[64];
     char title[64];
     char kernel[256];

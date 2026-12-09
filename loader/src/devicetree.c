@@ -852,3 +852,37 @@ bool dt_patch_s5l8940x(dt_tree_t *dt,
     dt_patch_display(dt);
     return true;
 }
+
+void dt_set_debug_enabled(dt_tree_t *dt, bool enabled)
+{
+    dt_node_info_t chosen;
+    if (!dt_find_node(dt, "chosen", &chosen)) {
+        return;
+    }
+
+    dt_prop_info_t prop;
+    if (dt_find_prop_in_node(dt, &chosen, "debug-enabled", &prop)) {
+        uint8_t raw[4];
+        dt_write32(raw, enabled ? 1u : 0u);
+        dt_prop_write_bytes(dt, &prop, raw, 4u);
+        return;
+    }
+
+    if (!enabled || dt->size + 40u > dt->cap) {
+        return;
+    }
+
+    for (uint32_t i = dt->size; i > chosen.end_off; i--) {
+        dt->buf[i + 39u] = dt->buf[i - 1u];
+    }
+    dt->size += 40u;
+
+    uint32_t nprops = dt_read32(dt->buf + chosen.node_off);
+    dt_write32(dt->buf + chosen.node_off, nprops + 1u);
+
+    uint8_t *p = dt->buf + chosen.end_off;
+    dt_memzero(p, 40u);
+    dt_memcpy(p, "debug-enabled", 13u);
+    dt_write32(p + DT_PROP_NAME_LEN, 4u);
+    dt_write32(p + DT_PROP_HDR_LEN, 1u);
+}
