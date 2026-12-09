@@ -501,6 +501,42 @@ static void dt_patch_chosen(dt_tree_t *dt, uint32_t v_rotate_deg, uint32_t v_sca
     }
 }
 
+static inline uint32_t d1946_buck_value(uint32_t mv)
+{
+    if (mv < 600u) {
+        return 0u;
+    }
+    return (((mv - 600u) * 1000u) + 3124u) / 3125u;
+}
+
+static void dt_get_chip_voltages(uint32_t cpu_voltages[3], uint32_t soc_voltages[3])
+{
+    uint32_t f0 = mmio_read32(CHIPID_BASE + 0x00u);
+    uint32_t f1 = mmio_read32(CHIPID_BASE + 0x04u);
+
+    uint32_t cpu_bin = (uint32_t)(((((uint64_t)f1 << 32u) | (uint64_t)f0) >> 28u) & 0x1ffu);
+    if (cpu_bin == 0u) {
+        cpu_voltages[0] = 1000u;
+        cpu_voltages[1] = 1150u;
+        cpu_voltages[2] = 1250u;
+    } else {
+        cpu_voltages[0] = 875u + 25u * ((cpu_bin >> 6u) & 7u);
+        cpu_voltages[1] = 975u + 25u * ((cpu_bin >> 3u) & 7u);
+        cpu_voltages[2] = 1075u + 25u * ((cpu_bin >> 0u) & 7u);
+    }
+
+    uint32_t soc_bin = (f1 >> 5u) & 0x1ffu;
+    if (soc_bin == 0u) {
+        soc_voltages[0] = 1000u;
+        soc_voltages[1] = 1100u;
+        soc_voltages[2] = 1200u;
+    } else {
+        soc_voltages[0] = 875u + 25u * ((soc_bin >> 6u) & 7u);
+        soc_voltages[1] = 975u + 25u * ((soc_bin >> 3u) & 7u);
+        soc_voltages[2] = 1075u + 25u * ((soc_bin >> 0u) & 7u);
+    }
+}
+
 static void dt_patch_pmgr_and_cpu(dt_tree_t *dt)
 {
     dt_node_info_t cpu0;
@@ -549,11 +585,17 @@ static void dt_patch_pmgr_and_cpu(dt_tree_t *dt)
         dt_set_u32_array(dt, &arm_io, "clock-frequencies", CLOCK_FREQS, 64u, true);
     }
 
+    uint32_t cpu_v[3] = {};
+    uint32_t soc_v[3] = {};
+    dt_get_chip_voltages(cpu_v, soc_v);
+
+    bool has_vstates_pairs = false;
     dt_node_info_t pmgr;
     if (dt_find_node(dt, "arm-io/pmgr", &pmgr)) {
-        static constexpr uint32_t CPU_CLK_CFGS[3] = {0x9001'1042u, 0x9001'1041u, 0u};
-        static constexpr uint32_t VOLTAGE_STATES0[2] = {2u, 1u};
-        static constexpr uint32_t VOLTAGE_STATES1[3] = {0x0002'0000u, 0x0001'0000u, 0u};
+        static constexpr uint32_t CPU_CLK_CFGS_2[3] = {0x9001'1042u, 0x9001'1041u, 0u};
+        static constexpr uint32_t CPU_CLK_CFGS_3[3] = {0x9001'1042u, 0x9001'1041u, 0x9001'1041u};
+        static constexpr uint32_t VOLTAGE_STATES0_2[2] = {2u, 1u};
+        static constexpr uint32_t VOLTAGE_STATES1_3[3] = {0x0002'0000u, 0x0001'0000u, 0u};
         static constexpr uint32_t FW_V_STATES[2] = {3u, 2u};
         static constexpr uint32_t FW_M_STATES[4] = {2u, 3u, 4u, 5u};
         static constexpr uint32_t BRIDGE_SETTINGS[128] = {
@@ -573,9 +615,38 @@ static void dt_patch_pmgr_and_cpu(dt_tree_t *dt)
             0x0004'001cu, 0x0000'0c0cu, 0x0004'0018u, 0x0000'1010u, 0x0005'0408u, 0x0000'0000u,
             0x0005'0408u, 0x0100'0001u, 0x0005'0408u, 0x0200'0002u,
         };
-        dt_set_u32_array(dt, &pmgr, "cpu-clk-cfgs", CPU_CLK_CFGS, 3u, true);
-        dt_set_u32_array(dt, &pmgr, "voltage-states0", VOLTAGE_STATES0, 2u, true);
-        dt_set_u32_array(dt, &pmgr, "voltage-states1", VOLTAGE_STATES1, 3u, true);
+
+        dt_prop_info_t vs1_prop;
+        if (dt_find_prop_in_node(dt, &pmgr, "voltage-states1", &vs1_prop) && vs1_prop.len >= 24u) {
+            has_vstates_pairs = true;
+            uint32_t v_states1[6] = {
+                0x0002'0000u,
+                cpu_v[0],
+                0x0001'0000u,
+                cpu_v[1],
+                0x0001'0000u,
+                cpu_v[2],
+            };
+            dt_set_u32_array(dt, &pmgr, "cpu-clk-cfgs", CPU_CLK_CFGS_3, 3u, false);
+            dt_set_u32_array(dt, &pmgr, "voltage-states1", v_states1, 6u, false);
+        } else {
+            dt_set_u32_array(dt, &pmgr, "cpu-clk-cfgs", CPU_CLK_CFGS_2, 3u, false);
+            dt_set_u32_array(dt, &pmgr, "voltage-states1", VOLTAGE_STATES1_3, 3u, false);
+        }
+
+        dt_prop_info_t vs0_prop;
+        if (dt_find_prop_in_node(dt, &pmgr, "voltage-states0", &vs0_prop)) {
+            if (vs0_prop.len >= 24u) {
+                uint32_t v_states0[6] = {3u, soc_v[0], 2u, soc_v[1], 1u, soc_v[2]};
+                dt_set_u32_array(dt, &pmgr, "voltage-states0", v_states0, 6u, false);
+            } else if (vs0_prop.len >= 16u) {
+                uint32_t v_states0[4] = {2u, soc_v[0], 1u, soc_v[2]};
+                dt_set_u32_array(dt, &pmgr, "voltage-states0", v_states0, 4u, false);
+            } else {
+                dt_set_u32_array(dt, &pmgr, "voltage-states0", VOLTAGE_STATES0_2, 2u, false);
+            }
+        }
+
         dt_set_u32_array(dt, &pmgr, "firmware-v-perf-states", FW_V_STATES, 2u, true);
         dt_set_u32(dt, &pmgr, "firmware-p-perf-state", 5u, true);
         dt_set_u32_array(dt, &pmgr, "firmware-m-perf-states", FW_M_STATES, 4u, true);
@@ -586,10 +657,28 @@ static void dt_patch_pmgr_and_cpu(dt_tree_t *dt)
 
     dt_node_info_t dwi;
     if (dt_find_node(dt, "arm-io/dwi", &dwi)) {
-        static constexpr uint32_t BUCK2[2] = {0x0000'0078u, 0x0000'00b0u};
-        static constexpr uint32_t BUCK0[3] = {0x0000'0078u, 0x0000'00b8u, 0x0000'0078u};
-        dt_set_u32_array(dt, &dwi, "voltages-buck2", BUCK2, 2u, true);
-        dt_set_u32_array(dt, &dwi, "voltages-buck0", BUCK0, 3u, true);
+        dt_prop_info_t b2_prop;
+        if (dt_find_prop_in_node(dt, &dwi, "voltages-buck2", &b2_prop) && b2_prop.len >= 12u) {
+            uint32_t buck2_vals[3] = {
+                d1946_buck_value(soc_v[0]),
+                d1946_buck_value(soc_v[1]),
+                d1946_buck_value(soc_v[2]),
+            };
+            dt_set_u32_array(dt, &dwi, "voltages-buck2", buck2_vals, 3u, false);
+        } else {
+            uint32_t buck2_vals[2] = {
+                d1946_buck_value(soc_v[0]),
+                d1946_buck_value(soc_v[2]),
+            };
+            dt_set_u32_array(dt, &dwi, "voltages-buck2", buck2_vals, 2u, false);
+        }
+
+        uint32_t buck0_vals[3] = {
+            d1946_buck_value(cpu_v[0]),
+            d1946_buck_value(has_vstates_pairs ? cpu_v[1] : cpu_v[2]),
+            d1946_buck_value(has_vstates_pairs ? cpu_v[2] : cpu_v[0]),
+        };
+        dt_set_u32_array(dt, &dwi, "voltages-buck0", buck0_vals, 3u, false);
     }
 
     dt_node_info_t otg;
