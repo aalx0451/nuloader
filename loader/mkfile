@@ -12,10 +12,11 @@ CFLAGS      = $TARGET_ARCH -mno-unaligned-access -std=c2y -ffreestanding \
               -Os -I$INCDIR -Weverything -fdefer-ts \
               -Wno-pre-c23-compat -Wno-c++98-compat \
               -Wno-declaration-after-statement -Wno-unsafe-buffer-usage \
-              -Wno-pre-c2y-compat -Wno-four-char-constants -fpie
+              -Wno-pre-c2y-compat -Wno-four-char-constants \
+              -fpie -fvisibility=hidden
 
 ASFLAGS     = $TARGET_ARCH
-LDFLAGS     = -T linker.ld -z noexecstack --gc-sections --no-warn-rwx-segments
+LDFLAGS     = -T linker.ld -pie -Bsymbolic -z noexecstack --gc-sections --no-warn-rwx-segments
 
 BIN         = nuloader.bin
 ELF         = $OBJDIR/nuloader.elf
@@ -57,7 +58,7 @@ $BIN:Q: $OBJS linker.ld
 	$LD $LDFLAGS $OBJS -o $ELF
 	printf '\tOBJCOPY\t%s\n' "$target"
 	$OBJCOPY -O binary $ELF $target
-    touch -A 01 "$target" 2>/dev/null || touch -d "+1 second" "$target" 2>/dev/null || true
+	touch -A 01 "$target" 2>/dev/null || touch -d "+1 second" "$target" 2>/dev/null || true
 
 clean:VQ:
 	printf '\tCLEAN\n'

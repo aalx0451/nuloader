@@ -146,18 +146,24 @@ typedef struct {
     uint32_t file_blk;
 } hfs_ext_key_t;
 
-alignas(64) static page_buf_t g_scratch[2];
-alignas(64) static const page_buf_t g_zero_page = {.w = {0u}};
-alignas(64) static uint8_t g_meta_buf[64];
-alignas(64) static cdma_desc_t g_cdma_rings[2][2];
+static uint32_t g_scratch_raw[(sizeof(page_buf_t) * 2u + 64u) / 4u];
+static uint32_t g_meta_raw[(64u + 64u) / 4u];
+static uint32_t g_cdma_rings_raw[(sizeof(cdma_desc_t) * 4u + 64u) / 4u];
+static uint32_t g_idx_cache_raw[(sizeof(page_buf_t) * IDX_CACHE_SLOTS + 64u) / 4u];
+static uint32_t g_lpn_cache_raw[(sizeof(page_buf_t) * LPN_CACHE_SLOTS + 64u) / 4u];
 
-alignas(64) static page_buf_t g_idx_cache_data[IDX_CACHE_SLOTS];
+static page_buf_t *g_scratch;
+static const page_buf_t g_zero_page = {.w = {0u}};
+static uint8_t *g_meta_buf;
+static cdma_desc_t (*g_cdma_rings)[2];
+
+static page_buf_t *g_idx_cache_data;
 static uint32_t g_idx_cache_no[IDX_CACHE_SLOTS];
 static uint32_t g_idx_cache_age[IDX_CACHE_SLOTS];
 static uint32_t g_idx_cache_lru[IDX_CACHE_SLOTS];
 static uint32_t g_idx_lru_clock;
 
-alignas(64) static page_buf_t g_lpn_cache_data[LPN_CACHE_SLOTS];
+static page_buf_t *g_lpn_cache_data;
 static uint32_t g_lpn_cache_lpn[LPN_CACHE_SLOTS];
 static uint32_t g_lpn_cache_lru[LPN_CACHE_SLOTS];
 static uint32_t g_lpn_lru_clock;
@@ -220,6 +226,13 @@ static uint8_t g_syscfg_buf[SYSCFG_MAX_SIZE];
 static uint32_t g_syscfg_len;
 static uint32_t g_syscfg_keys;
 static fs_syscfg_diag_t g_syscfg_diag;
+
+static uint32_t *align_up_64_u32(uint32_t *raw)
+{
+    uintptr_t a = (uintptr_t)raw;
+    uintptr_t aligned = (a + 63u) & ~(uintptr_t)63u;
+    return raw + ((aligned - a) >> 2);
+}
 
 static void mem_zero(void *dst, uint32_t len)
 {
@@ -2346,6 +2359,12 @@ static void fpart_load_syscfg(void)
 // api
 bool fs_init(void)
 {
+    g_scratch = (page_buf_t *)(void *)align_up_64_u32(g_scratch_raw);
+    g_meta_buf = (uint8_t *)(void *)align_up_64_u32(g_meta_raw);
+    g_cdma_rings = (cdma_desc_t(*)[2])(void *)align_up_64_u32(g_cdma_rings_raw);
+    g_idx_cache_data = (page_buf_t *)(void *)align_up_64_u32(g_idx_cache_raw);
+    g_lpn_cache_data = (page_buf_t *)(void *)align_up_64_u32(g_lpn_cache_raw);
+
     g_fs_ready = false;
     g_syscfg_len = 0u;
     g_syscfg_keys = 0u;
