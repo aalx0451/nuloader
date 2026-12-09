@@ -335,27 +335,27 @@ void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info)
         uint32_t id;
         uint32_t a;
         uint32_t b;
-        bool has_b;
+        uint32_t has_b;
     } PG_TIMES[] = {
-        {1u, 208u << 16, 32u << 26, true},
-        {2u, 208u << 16, 32u << 26, true},
-        {3u, 54u << 16, 0u, false},
-        {4u, 36u << 16, 0u, false},
-        {5u, 36u << 16, 0u, false},
-        {6u, (192u << 16) | 2u, (32u << 26) | (2u << 16) | (2u << 8) | 4u, true},
-        {7u, (568u << 16) | 7u, (2u << 16) | (2u << 8) | 4u, true},
-        {8u, (621u << 16) | 6u, (2u << 16) | (2u << 8) | 9u, true},
-        {9u, (605u << 16) | 9u, (2u << 16) | (2u << 8) | 4u, true},
-        {10u, (366u << 16) | 4u, (2u << 16) | (2u << 8) | 4u, true},
-        {11u, (472u << 16) | 6u, (2u << 16) | (2u << 8) | 4u, true},
-        {12u, (529u << 16) | 8u, (2u << 16) | (2u << 8) | 4u, true},
-        {13u, (275u << 16) | 4u, (2u << 16) | (2u << 8) | 4u, true},
-        {14u, (149u << 16) | 1u, (2u << 16) | (2u << 8) | 4u, true},
+        {1u, 208u << 16, 32u << 26, 1u},
+        {2u, 208u << 16, 32u << 26, 1u},
+        {3u, 54u << 16, 0u, 0u},
+        {4u, 36u << 16, 0u, 0u},
+        {5u, 36u << 16, 0u, 0u},
+        {6u, (192u << 16) | 2u, (32u << 26) | (2u << 16) | (2u << 8) | 4u, 1u},
+        {7u, (568u << 16) | 7u, (2u << 16) | (2u << 8) | 4u, 1u},
+        {8u, (621u << 16) | 6u, (2u << 16) | (2u << 8) | 9u, 1u},
+        {9u, (605u << 16) | 9u, (2u << 16) | (2u << 8) | 4u, 1u},
+        {10u, (366u << 16) | 4u, (2u << 16) | (2u << 8) | 4u, 1u},
+        {11u, (472u << 16) | 6u, (2u << 16) | (2u << 8) | 4u, 1u},
+        {12u, (529u << 16) | 8u, (2u << 16) | (2u << 8) | 4u, 1u},
+        {13u, (275u << 16) | 4u, (2u << 16) | (2u << 8) | 4u, 1u},
+        {14u, (149u << 16) | 1u, (2u << 16) | (2u << 8) | 4u, 1u},
     };
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(PG_TIMES) / sizeof(PG_TIMES[0])); i++) {
         uintptr_t base = PMGR_BASE + PMGR_PWR_GATE_TIME_BASE + (uintptr_t)PG_TIMES[i].id * 8u;
         mmio_write32(base + 0u, PG_TIMES[i].a);
-        if (PG_TIMES[i].has_b) {
+        if (PG_TIMES[i].has_b != 0u) {
             mmio_write32(base + 4u, PG_TIMES[i].b);
         }
     }
