@@ -1,4 +1,4 @@
-    .syntax unified
+.syntax unified
     .arch armv7-a
     .arm
 
@@ -15,9 +15,35 @@ _start:
     isb
 
     mrc     p15, 0, r0, c1, c0, 0    // SCTLR
+    bic     r0, r0, #0x0002          // clear SCTLR.A
     orr     r0, r0, #0x1800          // SCTLR.I | SCTLR.Z
     mcr     p15, 0, r0, c1, c0, 0
     isb
+
+    adr     r3, .L_img_start_off
+    ldr     r4, [r3]
+    add     r4, r4, r3               // r4 = runtime __image_start (slide)
+
+    adr     r3, .L_rel_dyn_start_off
+    ldr     r0, [r3]
+    add     r0, r0, r3
+
+    adr     r3, .L_rel_dyn_end_off
+    ldr     r1, [r3]
+    add     r1, r1, r3
+
+    b       2f
+1:  ldmia   r0!, {r2, r3}            // r2 = r_offset, r3 = r_info
+    and     r3, r3, #0xff
+    cmp     r3, #23                  // R_ARM_RELATIVE
+    bne     2f
+    add     r2, r2, r4
+    ldr     r3, [r2]
+    add     r3, r3, r4
+    str     r3, [r2]
+2:  cmp     r0, r1
+    blo     1b
+    dsb
 
     adr     r3, .L_stack_top_off
     ldr     r0, [r3]
@@ -33,10 +59,11 @@ _start:
     add     r1, r1, r3
 
     mov     r2, #0
-    b       2f
-1:  str     r2, [r0], #4
-2:  cmp     r0, r1
-    blo     1b
+    b       4f
+3:  str     r2, [r0], #4
+4:  cmp     r0, r1
+    blo     3b
+    dsb
 
     bl      nuloader_main
 
@@ -45,6 +72,12 @@ _start:
     b       .Lhalt
 
     .align 2
+.L_img_start_off:
+    .word   __image_start - .
+.L_rel_dyn_start_off:
+    .word   __rel_dyn_start - .
+.L_rel_dyn_end_off:
+    .word   __rel_dyn_end - .
 .L_stack_top_off:
     .word   __stack_top - .
 .L_bss_start_off:

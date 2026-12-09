@@ -4,7 +4,7 @@ constexpr uint32_t L1_SECT_STRONGLY_ORDERED_XN = 0x0c12u; // TEX=000, C=0, B=0, 
 constexpr uint32_t L1_SECT_NORMAL_NC = 0x1c02u;           // TEX=001, C=0, B=0, AP=11, S=0
 constexpr uint32_t L1_SECT_NORMAL_WBWA = 0x1c0eu;         // TEX=001, C=1, B=1, AP=11, S=0
 
-alignas(16384) static uint32_t g_ttb[4096];
+static uint32_t g_ttb_storage[8192];
 
 void mmu_init(void)
 {
@@ -67,6 +67,10 @@ void mmu_init(void)
                      :
                      : "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r12", "cc", "memory");
 
+    uintptr_t raw_addr = (uintptr_t)g_ttb_storage;
+    uintptr_t ttb_addr = (raw_addr + 0x3fffu) & ~(uintptr_t)0x3fffu;
+    uint32_t *ttb = &g_ttb_storage[(ttb_addr - raw_addr) >> 2];
+
     for (uint32_t mb = 0u; mb < 4096u; mb++) {
         uint32_t base = mb << 20;
         uint32_t attr = L1_SECT_STRONGLY_ORDERED_XN;
@@ -75,10 +79,10 @@ void mmu_init(void)
         } else if (mb >= 0x9f6u && mb < 0xa00u) {
             attr = L1_SECT_NORMAL_NC;
         }
-        g_ttb[mb] = base | attr;
+        ttb[mb] = base | attr;
     }
 
-    uint32_t ttb_val = (uint32_t)(uintptr_t)g_ttb | 0x48u;
+    uint32_t ttb_val = (uint32_t)ttb_addr | 0x48u;
     __asm__ volatile("dsb sy\n"
                      "mov r1, #0\n"
                      "mcr p15, 0, r1, c2, c0, 2\n"

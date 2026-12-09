@@ -3,7 +3,7 @@ OUTPUT_ARCH(arm)
 ENTRY(_start)
 
 SECTIONS {
-    . = 0x9ee00000;
+    . = 0x0;
 
     __image_start = .;
 
@@ -17,8 +17,47 @@ SECTIONS {
         *(.rodata*)
     }
 
+    .data.rel.ro : ALIGN(8) {
+        *(.data.rel.ro.local*)
+        *(.data.rel.ro*)
+    }
+
     .data : ALIGN(8) {
         *(.data*)
+    }
+
+    .got : ALIGN(4) {
+        *(.got.plt)
+        *(.igot.plt)
+        *(.got)
+        *(.igot)
+    }
+
+    .rel.dyn : ALIGN(4) {
+        __rel_dyn_start = .;
+        *(.rel.dyn)
+        *(.rel.*)
+        __rel_dyn_end = .;
+    }
+
+    .dynamic : ALIGN(4) {
+        *(.dynamic)
+    }
+
+    .dynsym : ALIGN(4) {
+        *(.dynsym)
+    }
+
+    .dynstr : ALIGN(4) {
+        *(.dynstr)
+    }
+
+    .hash : ALIGN(4) {
+        *(.hash)
+    }
+
+    .gnu.hash : ALIGN(4) {
+        *(.gnu.hash)
     }
 
     .bss (NOLOAD) : ALIGN(8) {
@@ -36,12 +75,13 @@ SECTIONS {
         __stack_top = .;
     }
 
-    ASSERT(__stack_top <= 0x9f6fc000, "nuloader overlaps VRAM")
+    ASSERT(__stack_top <= 0x008fc000, "nuloader exceeds 0x8fc000 bytes")
 
     /DISCARD/ : {
         *(.ARM.exidx*)
         *(.ARM.extab*)
         *(.comment)
         *(.note*)
+        *(.interp)
     }
 }
