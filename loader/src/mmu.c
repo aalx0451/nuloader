@@ -6,7 +6,7 @@ constexpr uint32_t L1_SECT_NORMAL_WBWA = 0x1c0eu;         // TEX=001, C=1, B=1, 
 
 static uint32_t g_ttb_storage[8192];
 
-void mmu_init(void)
+void mmu_init()
 {
     __asm__ volatile("mrc p15, 0, r0, c1, c0, 0\n"
                      "tst r0, #5\n"

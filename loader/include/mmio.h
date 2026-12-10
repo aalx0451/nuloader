@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-static inline __attribute__((always_inline)) void mmio_barrier(void)
+[[gnu::always_inline]] static inline void mmio_barrier()
 {
     __asm__ volatile("dmb sy" ::: "memory");
 }

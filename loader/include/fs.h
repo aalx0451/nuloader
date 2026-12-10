@@ -82,8 +82,8 @@ typedef struct {
 
 typedef bool (*fs_dir_cb_t)(const fs_dir_entry_t *entry, void *ctx);
 
-bool fs_init(void);
-bool fs_is_ready(void);
+bool fs_init();
+bool fs_is_ready();
 bool fs_get_info(fs_info_t *out);
 
 bool fs_stat(const char *path, fs_stat_t *out);
@@ -106,9 +106,9 @@ bool fs_dir_open(fs_dir_t *dir, const char *path);
 bool fs_dir_next(fs_dir_t *dir, fs_dir_entry_t *out);
 bool fs_list_dir(const char *path, fs_dir_cb_t cb, void *ctx);
 
-uint32_t fs_nand_readid(void);
+uint32_t fs_nand_readid();
 
-uint32_t fs_syscfg_key_count(void);
+uint32_t fs_syscfg_key_count();
 bool fs_syscfg_find(uint32_t tag, const void **out_data, uint32_t *out_size);
 uint32_t fs_syscfg_copy(uint32_t tag, void *dst, uint32_t max_len);
 void fs_syscfg_get_diag(fs_syscfg_diag_t *out);

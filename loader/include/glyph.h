@@ -112,7 +112,7 @@ static constexpr uint8_t FONT8X16[96][16] = {
 };
 // clang-format on
 
-static inline const uint8_t *font_glyph(uint8_t ch)
+[[gnu::always_inline]] static inline const uint8_t *font_glyph(uint8_t ch)
 {
     uint32_t idx = (ch >= 0x20u && ch <= 0x7eu) ? (uint32_t)(ch - 0x20u) : 95u;
     return FONT8X16[idx];
