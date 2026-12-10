@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <string.h>
 
 constexpr uint32_t MAX_BOOT_ENTRIES = 16u;
 
@@ -41,7 +42,3 @@ void config_load_all(loader_cfg_t *cfg,
                      uint32_t max_entries,
                      uint32_t *out_count,
                      uint32_t *out_default_idx);
-
-bool config_str_eq_ci(const char *a, const char *b);
-uint32_t config_str_len(const char *s);
-void config_str_copy(char *dst, uint32_t cap, const char *src);
