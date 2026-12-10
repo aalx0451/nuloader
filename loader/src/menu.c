@@ -86,8 +86,8 @@ static void menu_draw_status(uint32_t row0, bool autoboot, uint32_t rem_sec, con
         return;
     }
 
-    const char *msg = (e->type == BOOT_TYPE_RECOVERY) ? "Enter USB Recovery Mode (05AC:1281)"
-                      : (e->type == BOOT_TYPE_DFU)    ? "Enter USB kDFU Mode (05AC:1227)"
+    const char *msg = (e->type == BOOT_TYPE_RECOVERY) ? "Enter USB Recovery Mode"
+                      : (e->type == BOOT_TYPE_DFU)    ? "Enter USB kDFU Mode"
                       : (e->type == BOOT_TYPE_REBOOT) ? "Reboot device into iOS"
                       : (e->bootargs[0] != '\0')      ? e->bootargs
                                                       : e->kernel;
