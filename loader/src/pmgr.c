@@ -4,42 +4,42 @@
 #include <pmgr.h>
 #include <timer.h>
 
+#include <stddef.h>
+#include <stdcountof.h>
+
 constexpr uint32_t PMGR_TIMEOUT_US = 50'000u;
 
-static inline uintptr_t pmgr_ps_addr(uint32_t ps_id)
+[[gnu::always_inline]] static inline uintptr_t pmgr_ps_addr(uint32_t ps_id)
 {
     return PMGR_BASE + PMGR_PS_OFFSET + (uintptr_t)ps_id * 4u;
 }
 
-static inline uintptr_t pmgr_clk_addr(uint32_t clk_id)
+[[gnu::always_inline]] static inline uintptr_t pmgr_clk_addr(uint32_t clk_id)
 {
     return PMGR_BASE + PMGR_CLK_OFFSET + (uintptr_t)clk_id * 4u;
 }
 
-static bool pmgr_write_clk_reg(uint32_t reg_off, uint32_t val)
+[[gnu::always_inline]] static inline uint32_t pmgr_rd(uint32_t off)
 {
-    uintptr_t addr = PMGR_BASE + reg_off;
-    mmio_write32(addr, val);
-    auto timeout = timer_timeout_start_us(PMGR_TIMEOUT_US);
-    while (!timer_timeout_expired(timeout)) {
-        if ((mmio_read32(addr) & PMGR_CLK_PENDING) == 0u) {
+    return mmio_read32(PMGR_BASE + off);
+}
+[[gnu::always_inline]] static inline void pmgr_wr(uint32_t off, uint32_t val)
+{
+    mmio_write32(PMGR_BASE + off, val);
+}
+
+static bool pmgr_wait_mask(uintptr_t addr, uint32_t mask, uint32_t want)
+{
+    for (auto t = timer_timeout_start_us(PMGR_TIMEOUT_US); !timer_timeout_expired(t);)
+        if ((mmio_read32(addr) & mask) == want)
             return true;
-        }
-    }
     return false;
 }
 
-static bool pmgr_set_perf_state(uint32_t state_idx)
+static bool pmgr_write_wait(uintptr_t addr, uint32_t val, uint32_t pending_mask)
 {
-    uintptr_t addr = PMGR_BASE + PMGR_PERF_STATE_CTL;
-    mmio_write32(addr, state_idx & 0xfu);
-    auto timeout = timer_timeout_start_us(PMGR_TIMEOUT_US);
-    while (!timer_timeout_expired(timeout)) {
-        if ((mmio_read32(addr) & PMGR_PERF_STATE_PENDING) == 0u) {
-            return true;
-        }
-    }
-    return false;
+    mmio_write32(addr, val);
+    return pmgr_wait_mask(addr, pending_mask, 0u);
 }
 
 static void pmgr_ensure_pll_locked(uint32_t ctl_off,
@@ -51,48 +51,31 @@ static void pmgr_ensure_pll_locked(uint32_t ctl_off,
                                    bool is_cpu)
 {
     uint32_t pms = ((p & 0x3fu) << 14) | ((m & 0x3ffu) << 3) | (s & 0x7u);
-    uint32_t ctl = mmio_read32(PMGR_BASE + ctl_off);
+    uint32_t ctl = pmgr_rd(ctl_off);
+    bool ready = (ctl & PMGR_PLL_ENABLE) && (ctl & PMGR_PLL_REAL_LOCK) &&
+                 !(ctl & (PMGR_PLL_EXT_BYPASS | PMGR_PLL_BYPASS));
 
-    bool enabled = (ctl & PMGR_PLL_ENABLE) != 0u;
-    bool locked = (ctl & PMGR_PLL_REAL_LOCK) != 0u;
-    bool bypassed = (ctl & (PMGR_PLL_EXT_BYPASS | PMGR_PLL_BYPASS)) != 0u;
-    bool match_pms = (ctl & ((0x3fu << 14) | (0x3ffu << 3) | 0x7u)) == pms;
-
-    if (enabled && locked && !bypassed && match_pms) {
+    if (ready && (ctl & ((0x3fu << 14) | (0x3ffu << 3) | 0x7u)) == pms)
         return;
-    }
 
-    if (is_cpu) {
-        (void)pmgr_write_clk_reg(PMGR_CPU_CLK_CFG, 0x8000'8421u);
-    } else if (enabled && locked && !bypassed) {
+    if (is_cpu)
+        pmgr_write_wait(PMGR_BASE + PMGR_CPU_CLK_CFG, 0x8000'8421u, PMGR_CLK_PENDING);
+    else if (ready)
         return;
-    }
 
-    mmio_write32(PMGR_BASE + param_off, ((afc & 0x3fu) << 17) | 2400u);
-    mmio_write32(PMGR_BASE + ctl_off, PMGR_PLL_ENABLE | PMGR_PLL_LOAD | pms);
-
-    auto timeout = timer_timeout_start_us(PMGR_TIMEOUT_US);
-    while (!timer_timeout_expired(timeout)) {
-        if ((mmio_read32(PMGR_BASE + ctl_off) & PMGR_PLL_REAL_LOCK) != 0u) {
-            break;
-        }
-    }
+    pmgr_wr(param_off, ((afc & 0x3fu) << 17) | 2400u);
+    pmgr_wr(ctl_off, PMGR_PLL_ENABLE | PMGR_PLL_LOAD | pms);
+    pmgr_wait_mask(PMGR_BASE + ctl_off, PMGR_PLL_REAL_LOCK, PMGR_PLL_REAL_LOCK);
 }
 
 bool pmgr_ps_enable(uint32_t ps_id)
 {
     auto addr = pmgr_ps_addr(ps_id);
-    auto val = mmio_read32(addr);
-
-    val = (val & ~PMGR_PS_CLEAR_MASK) | PMGR_PS_ACTIVE;
-    mmio_write32(addr, val);
-
-    auto timeout = timer_timeout_start_us(PMGR_TIMEOUT_US);
-    while (!timer_timeout_expired(timeout)) {
+    mmio_write32(addr, (mmio_read32(addr) & ~PMGR_PS_CLEAR_MASK) | PMGR_PS_ACTIVE);
+    for (auto t = timer_timeout_start_us(PMGR_TIMEOUT_US); !timer_timeout_expired(t);) {
         auto s = mmio_read32(addr);
-        if (((s ^ (s >> PMGR_PS_ACTUAL_SHIFT)) & PMGR_PS_TARGET_MASK) == 0u) {
+        if (((s ^ (s >> PMGR_PS_ACTUAL_SHIFT)) & PMGR_PS_TARGET_MASK) == 0u)
             return true;
-        }
     }
     return false;
 }
@@ -100,23 +83,13 @@ bool pmgr_ps_enable(uint32_t ps_id)
 bool pmgr_clk_enable(uint32_t clk_id)
 {
     auto addr = pmgr_clk_addr(clk_id);
-    auto val = mmio_read32(addr);
-    mmio_write32(addr, val | PMGR_CLK_ENABLE);
-
-    auto timeout = timer_timeout_start_us(PMGR_TIMEOUT_US);
-    while (!timer_timeout_expired(timeout)) {
-        if ((mmio_read32(addr) & PMGR_CLK_PENDING) == 0u) {
-            return true;
-        }
-    }
-    return false;
+    return pmgr_write_wait(addr, mmio_read32(addr) | PMGR_CLK_ENABLE, PMGR_CLK_PENDING);
 }
 
 void pmgr_ps_reset(uint32_t ps_id, uint32_t pulse_us)
 {
     auto addr = pmgr_ps_addr(ps_id);
     auto val = mmio_read32(addr) & ~PMGR_PS_RESET;
-
     mmio_write32(addr, val | PMGR_PS_RESET);
     timer_delay_us(pulse_us);
     mmio_write32(addr, val);
@@ -126,68 +99,39 @@ bool pmgr_clk_ensure_enabled(uint32_t clk_id)
 {
     auto addr = pmgr_clk_addr(clk_id);
     auto val = mmio_read32(addr);
-    if ((val & PMGR_CLK_DIV_MASK) == 0u) {
+    if ((val & PMGR_CLK_DIV_MASK) == 0u)
         val |= 1u;
-    }
-    mmio_write32(addr, val | PMGR_CLK_ENABLE);
-
-    auto timeout = timer_timeout_start_us(PMGR_TIMEOUT_US);
-    while (!timer_timeout_expired(timeout)) {
-        if ((mmio_read32(addr) & PMGR_CLK_PENDING) == 0u) {
-            return true;
-        }
-    }
-    return false;
+    return pmgr_write_wait(addr, val | PMGR_CLK_ENABLE, PMGR_CLK_PENDING);
 }
 
 bool pmgr_clk_set_div(uint32_t clk_id, uint32_t div)
 {
     auto addr = pmgr_clk_addr(clk_id);
-    auto val = mmio_read32(addr);
     uint32_t clamped = div & PMGR_CLK_DIV_MASK;
-    if (clamped == 0u) {
+    if (clamped == 0u)
         clamped = 1u;
-    }
-
-    val = (val & ~PMGR_CLK_DIV_MASK) | clamped | PMGR_CLK_ENABLE;
-    mmio_write32(addr, val);
-
-    auto timeout = timer_timeout_start_us(PMGR_TIMEOUT_US);
-    while (!timer_timeout_expired(timeout)) {
-        if ((mmio_read32(addr) & PMGR_CLK_PENDING) == 0u) {
-            return true;
-        }
-    }
-    return false;
+    return pmgr_write_wait(addr,
+                           (mmio_read32(addr) & ~PMGR_CLK_DIV_MASK) | clamped | PMGR_CLK_ENABLE,
+                           PMGR_CLK_PENDING);
 }
 
-uint32_t pmgr_get_pll3_freq(void)
+uint32_t pmgr_get_pll3_freq()
 {
-    auto reg = mmio_read32(PMGR_BASE + PMGR_PLL3_OFFSET);
-    if ((reg & PMGR_PLL_ENABLE) == 0u) {
+    auto reg = pmgr_rd(PMGR_PLL3_OFFSET);
+    if ((reg & PMGR_PLL_ENABLE) == 0u)
         return 0u;
-    }
-    if ((reg & PMGR_PLL_BYPASS_MASK) != 0u) {
+    if ((reg & PMGR_PLL_BYPASS_MASK) != 0u)
         return PMGR_PLL_BYPASS_HZ;
-    }
 
-    uint32_t m = (reg >> 3) & 0x3ffu;
-    uint32_t p = (reg >> 14) & 0x3fu;
-    uint32_t s = reg & 0x7u;
-    if (p == 0u) {
+    uint32_t m = (reg >> 3) & 0x3ffu, p = (reg >> 14) & 0x3fu, s = reg & 0x7u;
+    if (p == 0u)
         return 0u;
-    }
-
-    uint64_t f = ((uint64_t)m * PMGR_PLL_REF_HZ) / p;
-    return (uint32_t)(f >> s);
+    return (uint32_t)((((uint64_t)m * PMGR_PLL_REF_HZ) / p) >> s);
 }
 
-uint32_t pmgr_measure_cpu_mhz(void)
+uint32_t pmgr_measure_cpu_mhz()
 {
-    constexpr uint32_t ITERS = 100'000u;
-    uint32_t cnt = ITERS;
-    uint32_t acc = 0u;
-
+    uint32_t cnt = 100'000u, acc = 0u;
     uint64_t t0 = timer_ticks();
     __asm__ volatile("1:\n"
                      "add %1, %1, #1\n"
@@ -206,65 +150,53 @@ uint32_t pmgr_measure_cpu_mhz(void)
                      :
                      : "cc");
     uint64_t dt = timer_ticks() - t0;
-    if (dt == 0ull) {
-        return 0u;
-    }
-    return (uint32_t)((1'100'000ull * TIMER_TICKS_PER_US) / dt);
+    return dt ? (uint32_t)((1'100'000ull * TIMER_TICKS_PER_US) / dt) : 0u;
+}
+
+static void pmgr_write_perf_slot(uint32_t slot, const uint32_t vals[3])
+{
+    uint32_t off = PMGR_PERF_STATE_BASE + slot * 0x10u;
+    pmgr_wr(off + 0x0u, vals[0]);
+    pmgr_wr(off + 0x4u, vals[1]);
+    pmgr_wr(off + 0x8u, vals[2]);
 }
 
 void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info)
 {
-    uint8_t buck0 = 0u;
-    uint8_t buck2 = 0u;
+    uint8_t buck0 = 0u, buck2 = 0u;
     bool has_b0 = i2c0_read_reg8(PMU_I2C_ADDR, PMU_REG_BUCK0, &buck0);
     bool has_b2 = i2c0_read_reg8(PMU_I2C_ADDR, PMU_REG_BUCK2, &buck2);
 
     if (info != nullptr) {
-        info->pre_cpu_cfg = mmio_read32(PMGR_BASE + PMGR_CPU_CLK_CFG);
-        info->pre_perf_ctl = mmio_read32(PMGR_BASE + PMGR_PERF_STATE_CTL);
-        info->pre_pll0 = mmio_read32(PMGR_BASE + PMGR_PLL0_CTL);
-        info->pre_pll2 = mmio_read32(PMGR_BASE + PMGR_PLL2_CTL);
+        info->pre_cpu_cfg = pmgr_rd(PMGR_CPU_CLK_CFG);
+        info->pre_perf_ctl = pmgr_rd(PMGR_PERF_STATE_CTL);
+        info->pre_pll0 = pmgr_rd(PMGR_PLL0_CTL);
+        info->pre_pll2 = pmgr_rd(PMGR_PLL2_CTL);
         info->pre_cpu1_ps = mmio_read32(pmgr_ps_addr(PMGR_PS_CPU1));
         info->pre_buck0 = buck0;
         info->pre_buck2 = buck2;
     }
 
-    bool raised_voltage = false;
-    if (has_b0 && buck0 < 0xb8u) {
-        if (i2c0_write_reg8(PMU_I2C_ADDR, PMU_REG_BUCK0, 0xb8u)) {
-            buck0 = 0xb8u;
-            raised_voltage = true;
-        }
+    bool raised = false;
+    if (has_b0 && buck0 < 0xb8u && i2c0_write_reg8(PMU_I2C_ADDR, PMU_REG_BUCK0, 0xb8u)) {
+        buck0 = 0xb8u;
+        raised = true;
     }
-    if (has_b2 && buck2 < 0xb0u) {
-        if (i2c0_write_reg8(PMU_I2C_ADDR, PMU_REG_BUCK2, 0xb0u)) {
-            buck2 = 0xb0u;
-            raised_voltage = true;
-        }
+    if (has_b2 && buck2 < 0xb0u && i2c0_write_reg8(PMU_I2C_ADDR, PMU_REG_BUCK2, 0xb0u)) {
+        buck2 = 0xb0u;
+        raised = true;
     }
-    if (raised_voltage) {
+    if (raised)
         timer_delay_us(250u);
-    }
 
-    mmio_write32(PMGR_BASE + PMGR_EMA_CTL_CPU, 1u);
-    for (auto t = timer_timeout_start_us(PMGR_TIMEOUT_US); !timer_timeout_expired(t);) {
-        if ((mmio_read32(PMGR_BASE + PMGR_EMA_CTL_CPU) & PMGR_EMA_CTL_SPIN) == 0u) {
-            break;
-        }
-    }
-    mmio_write32(PMGR_BASE + PMGR_EMA_CTL_SOC, 0x1fu);
-    for (auto t = timer_timeout_start_us(PMGR_TIMEOUT_US); !timer_timeout_expired(t);) {
-        if ((mmio_read32(PMGR_BASE + PMGR_EMA_CTL_SOC) & PMGR_EMA_CTL_SPIN) == 0u) {
-            break;
-        }
-    }
+    pmgr_write_wait(PMGR_BASE + PMGR_EMA_CTL_CPU, 1u, PMGR_EMA_CTL_SPIN);
+    pmgr_write_wait(PMGR_BASE + PMGR_EMA_CTL_SOC, 0x1fu, PMGR_EMA_CTL_SPIN);
 
     pmgr_ensure_pll_locked(PMGR_PLL0_CTL, PMGR_PLL0_PARAM, 6u, 250u, 1u, 13u, true);
     pmgr_ensure_pll_locked(PMGR_PLL2_CTL, PMGR_PLL2_PARAM, 6u, 200u, 2u, 28u, false);
     pmgr_ensure_pll_locked(PMGR_PLL3_OFFSET, PMGR_PLL3_PARAM, 4u, 171u, 1u, 28u, false);
 
-    uint32_t gates = mmio_read32(PMGR_BASE + PMGR_PLL_GATES);
-    mmio_write32(PMGR_BASE + PMGR_PLL_GATES, gates | (1u << 3));
+    pmgr_wr(PMGR_PLL_GATES, pmgr_rd(PMGR_PLL_GATES) | (1u << 3));
 
     static constexpr uint32_t K94_PERF_STATES[5][3] = {
         {0x0122'0001u, 0x0021'0122u, 0x0000'0021u}, // high
@@ -274,41 +206,31 @@ void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info)
         {0x0443'0002u, 0x0021'0124u, 0x0000'0022u}, // memcal
     };
 
-    uint32_t cur_ps = mmio_read32(PMGR_BASE + PMGR_PERF_STATE_CTL) & 0xfu;
-    for (uint32_t i = 0u; i < 5u; i++) {
-        uint32_t slot = 2u + i;
-        if (slot == cur_ps) {
-            continue;
-        }
-        uintptr_t base = PMGR_BASE + PMGR_PERF_STATE_BASE + (uintptr_t)slot * 0x10u;
-        mmio_write32(base + 0x0u, K94_PERF_STATES[i][0]);
-        mmio_write32(base + 0x4u, K94_PERF_STATES[i][1]);
-        mmio_write32(base + 0x8u, K94_PERF_STATES[i][2]);
-    }
-    if ((mmio_read32(PMGR_BASE + PMGR_PLL2_CTL) & PMGR_PLL_REAL_LOCK) != 0u) {
-        (void)pmgr_set_perf_state(2u);
+    uint32_t cur_ps = pmgr_rd(PMGR_PERF_STATE_CTL) & 0xfu;
+    for (size_t i = 0u; i < countof(K94_PERF_STATES); i++)
+        if (2u + i != cur_ps)
+            pmgr_write_perf_slot(2u + i, K94_PERF_STATES[i]);
+
+    if (pmgr_rd(PMGR_PLL2_CTL) & PMGR_PLL_REAL_LOCK) {
+        pmgr_write_wait(PMGR_BASE + PMGR_PERF_STATE_CTL, 2u, PMGR_PERF_STATE_PENDING);
         if (cur_ps == 2u) {
-            uintptr_t base2 = PMGR_BASE + PMGR_PERF_STATE_BASE + 2u * 0x10u;
-            if (mmio_read32(base2) != K94_PERF_STATES[0][0] ||
-                mmio_read32(base2 + 0x4u) != K94_PERF_STATES[0][1]) {
-                (void)pmgr_set_perf_state(3u);
-                mmio_write32(base2 + 0x0u, K94_PERF_STATES[0][0]);
-                mmio_write32(base2 + 0x4u, K94_PERF_STATES[0][1]);
-                mmio_write32(base2 + 0x8u, K94_PERF_STATES[0][2]);
-                (void)pmgr_set_perf_state(2u);
+            uint32_t off2 = PMGR_PERF_STATE_BASE + 2u * 0x10u;
+            if (pmgr_rd(off2) != K94_PERF_STATES[0][0] ||
+                pmgr_rd(off2 + 4u) != K94_PERF_STATES[0][1]) {
+                pmgr_write_wait(PMGR_BASE + PMGR_PERF_STATE_CTL, 3u, PMGR_PERF_STATE_PENDING);
+                pmgr_write_perf_slot(2u, K94_PERF_STATES[0]);
+                pmgr_write_wait(PMGR_BASE + PMGR_PERF_STATE_CTL, 2u, PMGR_PERF_STATE_PENDING);
             }
         }
     }
 
-    if (mmio_read32(PMGR_BASE + PMGR_SCRATCH1) == 0u) {
-        mmio_write32(PMGR_BASE + PMGR_SCRATCH1, 0x5432'5032u);
-    }
+    if (pmgr_rd(PMGR_SCRATCH1) == 0u)
+        pmgr_wr(PMGR_SCRATCH1, 0x5432'5032u);
 
-    if ((mmio_read32(PMGR_BASE + PMGR_PLL0_CTL) & PMGR_PLL_REAL_LOCK) != 0u) {
-        (void)pmgr_write_clk_reg(PMGR_CPU_CLK_CFG, 0x9001'1041u);
-    }
+    if (pmgr_rd(PMGR_PLL0_CTL) & PMGR_PLL_REAL_LOCK)
+        pmgr_write_wait(PMGR_BASE + PMGR_CPU_CLK_CFG, 0x9001'1041u, PMGR_CLK_PENDING);
 
-    if ((mmio_read32(PMGR_BASE + PMGR_PLL3_OFFSET) & PMGR_PLL_REAL_LOCK) != 0u) {
+    if (pmgr_rd(PMGR_PLL3_OFFSET) & PMGR_PLL_REAL_LOCK) {
         static constexpr struct {
             uint32_t off;
             uint32_t val;
@@ -326,57 +248,53 @@ void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info)
             {PMGR_PCLK2_CLK_CFG, 0x8000'0001u},
             {PMGR_PCLK3_CLK_CFG, 0x8000'0001u},
         };
-        for (uint32_t i = 0u; i < (uint32_t)(sizeof(BUS_CLKS) / sizeof(BUS_CLKS[0])); i++) {
-            (void)pmgr_write_clk_reg(BUS_CLKS[i].off, BUS_CLKS[i].val);
-        }
+        for (size_t i = 0u; i < countof(BUS_CLKS); i++)
+            pmgr_write_wait(PMGR_BASE + BUS_CLKS[i].off, BUS_CLKS[i].val, PMGR_CLK_PENDING);
     }
 
     static constexpr struct {
         uint32_t id;
         uint32_t a;
         uint32_t b;
-        uint32_t has_b;
     } PG_TIMES[] = {
-        {1u, 208u << 16, 32u << 26, 1u},
-        {2u, 208u << 16, 32u << 26, 1u},
-        {3u, 54u << 16, 0u, 0u},
-        {4u, 36u << 16, 0u, 0u},
-        {5u, 36u << 16, 0u, 0u},
-        {6u, (192u << 16) | 2u, (32u << 26) | (2u << 16) | (2u << 8) | 4u, 1u},
-        {7u, (568u << 16) | 7u, (2u << 16) | (2u << 8) | 4u, 1u},
-        {8u, (621u << 16) | 6u, (2u << 16) | (2u << 8) | 9u, 1u},
-        {9u, (605u << 16) | 9u, (2u << 16) | (2u << 8) | 4u, 1u},
-        {10u, (366u << 16) | 4u, (2u << 16) | (2u << 8) | 4u, 1u},
-        {11u, (472u << 16) | 6u, (2u << 16) | (2u << 8) | 4u, 1u},
-        {12u, (529u << 16) | 8u, (2u << 16) | (2u << 8) | 4u, 1u},
-        {13u, (275u << 16) | 4u, (2u << 16) | (2u << 8) | 4u, 1u},
-        {14u, (149u << 16) | 1u, (2u << 16) | (2u << 8) | 4u, 1u},
+        {1u, 208u << 16, 32u << 26},
+        {2u, 208u << 16, 32u << 26},
+        {3u, 54u << 16, 0u},
+        {4u, 36u << 16, 0u},
+        {5u, 36u << 16, 0u},
+        {6u, (192u << 16) | 2u, (32u << 26) | (2u << 16) | (2u << 8) | 4u},
+        {7u, (568u << 16) | 7u, (2u << 16) | (2u << 8) | 4u},
+        {8u, (621u << 16) | 6u, (2u << 16) | (2u << 8) | 9u},
+        {9u, (605u << 16) | 9u, (2u << 16) | (2u << 8) | 4u},
+        {10u, (366u << 16) | 4u, (2u << 16) | (2u << 8) | 4u},
+        {11u, (472u << 16) | 6u, (2u << 16) | (2u << 8) | 4u},
+        {12u, (529u << 16) | 8u, (2u << 16) | (2u << 8) | 4u},
+        {13u, (275u << 16) | 4u, (2u << 16) | (2u << 8) | 4u},
+        {14u, (149u << 16) | 1u, (2u << 16) | (2u << 8) | 4u},
     };
-    for (uint32_t i = 0u; i < (uint32_t)(sizeof(PG_TIMES) / sizeof(PG_TIMES[0])); i++) {
-        uintptr_t base = PMGR_BASE + PMGR_PWR_GATE_TIME_BASE + (uintptr_t)PG_TIMES[i].id * 8u;
-        mmio_write32(base + 0u, PG_TIMES[i].a);
-        if (PG_TIMES[i].has_b != 0u) {
-            mmio_write32(base + 4u, PG_TIMES[i].b);
-        }
+    for (size_t i = 0u; i < countof(PG_TIMES); i++) {
+        uint32_t off = PMGR_PWR_GATE_TIME_BASE + PG_TIMES[i].id * 8u;
+        pmgr_wr(off, PG_TIMES[i].a);
+        if (PG_TIMES[i].b != 0u)
+            pmgr_wr(off + 4u, PG_TIMES[i].b);
     }
 
-    (void)pmgr_ps_enable(PMGR_PS_SCU);
-    (void)pmgr_ps_enable(PMGR_PS_L2RAM0);
-    (void)pmgr_ps_enable(PMGR_PS_L2RAM1);
-    (void)pmgr_ps_enable(PMGR_PS_CPU_REGS);
+    pmgr_ps_enable(PMGR_PS_SCU);
+    pmgr_ps_enable(PMGR_PS_L2RAM0);
+    pmgr_ps_enable(PMGR_PS_L2RAM1);
+    pmgr_ps_enable(PMGR_PS_CPU_REGS);
 
-    mmio_write32(PMGR_BASE + PMGR_CPU_CFG, mmio_read32(PMGR_BASE + PMGR_CPU_CFG) | (1u << 31));
-
+    pmgr_wr(PMGR_CPU_CFG, pmgr_rd(PMGR_CPU_CFG) | (1u << 31));
     pmgr_ps_reset(PMGR_PS_CPU1, 5u);
-    mmio_write32(PMGR_BASE + PMGR_CORE_OFFLINE_SET, 2u);
+    pmgr_wr(PMGR_CORE_OFFLINE_SET, 2u);
 
     if (info != nullptr) {
-        info->post_cpu_cfg = mmio_read32(PMGR_BASE + PMGR_CPU_CLK_CFG);
-        info->post_perf_ctl = mmio_read32(PMGR_BASE + PMGR_PERF_STATE_CTL);
-        info->post_pll0 = mmio_read32(PMGR_BASE + PMGR_PLL0_CTL);
-        info->post_pll2 = mmio_read32(PMGR_BASE + PMGR_PLL2_CTL);
+        info->post_cpu_cfg = pmgr_rd(PMGR_CPU_CLK_CFG);
+        info->post_perf_ctl = pmgr_rd(PMGR_PERF_STATE_CTL);
+        info->post_pll0 = pmgr_rd(PMGR_PLL0_CTL);
+        info->post_pll2 = pmgr_rd(PMGR_PLL2_CTL);
         info->post_cpu1_ps = mmio_read32(pmgr_ps_addr(PMGR_PS_CPU1));
-        info->post_scratch1 = mmio_read32(PMGR_BASE + PMGR_SCRATCH1);
+        info->post_scratch1 = pmgr_rd(PMGR_SCRATCH1);
         info->post_buck0 = buck0;
         info->post_buck2 = buck2;
         info->cpu_mhz = pmgr_measure_cpu_mhz();
