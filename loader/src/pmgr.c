@@ -4,8 +4,8 @@
 #include <pmgr.h>
 #include <timer.h>
 
-#include <stddef.h>
 #include <stdcountof.h>
+#include <stddef.h>
 
 constexpr uint32_t PMGR_TIMEOUT_US = 50'000u;
 
