@@ -76,6 +76,16 @@ static bool cfg_parse_bool(const char *s, bool *out)
     return false;
 }
 
+static void cfg_unquote_inplace(char *s)
+{
+    size_t len = (s != nullptr) ? strlen(s) : 0u;
+    if (len >= 2u &&
+        ((s[0] == '"' && s[len - 1u] == '"') || (s[0] == '\'' && s[len - 1u] == '\''))) {
+        memmove(s, s + 1u, len - 2u);
+        s[len - 2u] = '\0';
+    }
+}
+
 static bool cfg_read_text(const char *path)
 {
     uint64_t fsize64 = 0ull;
@@ -177,6 +187,10 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
                 out->type = BOOT_TYPE_RAW;
             else if (cfg_is(val, "xnu", "darwin", "ios", "mach-o"))
                 out->type = BOOT_TYPE_XNU;
+            else if (cfg_is(val, "dfu", "kdfu"))
+                out->type = BOOT_TYPE_DFU;
+            else if (cfg_is(val, "recovery", "ibec"))
+                out->type = BOOT_TYPE_RECOVERY;
             else
                 out->type = BOOT_TYPE_UNKNOWN;
         } else if (cfg_is(key, "kernel", "bin")) {
@@ -187,6 +201,9 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
             strlcpy(out->ramdisk, val, (uint32_t)sizeof(out->ramdisk));
         } else if (cfg_is(key, "options", "bootargs")) {
             strlcpy(out->bootargs, val, (uint32_t)sizeof(out->bootargs));
+        } else if (cfg_is(key, "splash")) {
+            cfg_unquote_inplace(val);
+            strlcpy(out->splash, val, (uint32_t)sizeof(out->splash));
         } else if (cfg_is(key, "load_addr", "load-addr", "loadaddr")) {
             out->has_load_addr = cfg_parse_u32(val, &out->load_addr);
         } else if (cfg_is(key, "entry", "entry_addr", "entry-addr")) {
@@ -207,7 +224,7 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
     if (!out->has_quiesce_display)
         out->quiesce_display = (out->type == BOOT_TYPE_RAW);
 
-    return out->kernel[0] != '\0';
+    return out->type == BOOT_TYPE_DFU || out->type == BOOT_TYPE_RECOVERY || out->kernel[0] != '\0';
 }
 
 static bool cfg_id_matches(const boot_entry_t *e, const char *pattern)
@@ -245,7 +262,7 @@ void config_load_all(loader_cfg_t *cfg,
         fs_dir_t dir;
         if (io_fs_dir_open(&dir, "/loader")) {
             fs_dir_entry_t dent;
-            while (max_entries > 1u && count < max_entries - 1u && io_fs_dir_next(&dir, &dent)) {
+            while (max_entries > 3u && count < max_entries - 3u && io_fs_dir_next(&dir, &dent)) {
                 if (dent.name[0] == '.' || !strcasecmp(dent.name, "loader.conf") ||
                     !cfg_ends_with_ci(dent.name, ".conf")) {
                     continue;
@@ -277,6 +294,8 @@ void config_load_all(loader_cfg_t *cfg,
         const char *id;
         const char *title;
     } builtins[] = {
+        {BOOT_TYPE_RECOVERY, "recovery", "Go to recovery"},
+        {BOOT_TYPE_DFU, "dfu", "Go to DFU"},
         {BOOT_TYPE_REBOOT, "reboot", "Reboot to host OS"},
     };
 
