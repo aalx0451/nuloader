@@ -50,7 +50,13 @@ Note: nuloader is not iBoot and does not use any Apple code or binary blobs for 
 nuloader is written in Clang GNU C2y and is guaranteed to build with LLVM/Clang 22.
 It uses the Plan 9 `mk` build system, which can be obtained from the plan9port repository.
 
-Run `mk` and `mk install` in `nuxec/` and `loader/` (the loader requires `clang`, `ld-new`, and `llvm-objcopy`).
+To build a Debian package in the repository root, run `mk`:
+```
+mk
+sudo dpkg -i nuloader_*.deb
+```
+
+Alternatively, run `mk` and `mk install` directly in `nuxec/` and `loader/` (the loader requires `clang`, `ld-new`, and `llvm-objcopy`).
 
 [nuloader can be built only on-device](https://github.com/aalx0451/nix-llvm-ios6).
 
