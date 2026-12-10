@@ -13,6 +13,7 @@ CFLAGS      = $TARGET_ARCH -mno-unaligned-access -std=c2y -ffreestanding \
               -Wno-pre-c23-compat -Wno-c++98-compat \
               -Wno-declaration-after-statement -Wno-unsafe-buffer-usage \
               -Wno-pre-c2y-compat -Wno-four-char-constants \
+              -Wno-gnu-statement-expression -Wno-auto-decl-extensions \
               -fpie -fvisibility=hidden
 
 ASFLAGS     = $TARGET_ARCH
