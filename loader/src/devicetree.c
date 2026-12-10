@@ -789,6 +789,13 @@ bool dt_patch_s5l8940x(dt_tree_t *dt,
     return true;
 }
 
+void dt_set_root_ticket_hash(dt_tree_t *dt, const uint8_t hash[20])
+{
+    dt_node_info_t chosen;
+    if (hash != nullptr && dt_find_node(dt, "chosen", &chosen))
+        dt_set_bytes(dt, &chosen, "root-ticket-hash", hash, 20u, false);
+}
+
 void dt_set_debug_enabled(dt_tree_t *dt, bool enabled)
 {
     dt_node_info_t chosen;
