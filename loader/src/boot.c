@@ -7,6 +7,7 @@
 #include <macho.h>
 #include <mmio.h>
 #include <pmgr.h>
+#include <usb.h>
 
 #include <stddefer.h>
 #include <string.h>
@@ -177,6 +178,7 @@ static void quiesce_platform_for_xnu()
     pmgr_ps_reset(PMGR_PS_FMI1_BCH, 10u);
     pmgr_ps_reset(PMGR_PS_CDMA, 10u);
 
+    usb_quiesce();
     quiesce_aic();
     quiesce_miu_and_pl310();
 }
