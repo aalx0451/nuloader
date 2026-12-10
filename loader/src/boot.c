@@ -9,6 +9,7 @@
 #include <pmgr.h>
 
 #include <stddefer.h>
+#include <string.h>
 
 constexpr uint32_t MAX_IMAGE_SIZE = 64u * 1024u * 1024u;
 constexpr uint32_t MAX_DT_SIZE = 2u * 1024u * 1024u;
@@ -75,37 +76,22 @@ typedef struct {
 
 static_assert(sizeof(xnu_boot_args_t) == 0x138u, "xnu_boot_args_t size mismatch");
 
-static inline uint32_t align_up(uint32_t val, uint32_t align)
+static void quiesce_miu_and_pl310()
 {
-    return (val + align - 1u) & ~(align - 1u);
-}
-
-static void boot_memzero(void *dst, uint32_t len)
-{
-    uint8_t *p = (uint8_t *)dst;
-    for (uint32_t i = 0u; i < len; i++) {
-        p[i] = 0u;
-    }
-}
-
-static void quiesce_miu_and_pl310(void)
-{
-    if ((mmio_read32(PL310_BASE + PL310_REG_CTRL) & 1u) != 0u) {
-        uint32_t aux = mmio_read32(PL310_BASE + PL310_REG_TYPE);
-        uint32_t way_mask = ((aux & (1u << 18)) != 0u) ? 0xffffu : 0x00ffu;
+    if (mmio_read32(PL310_BASE + PL310_REG_CTRL) & 1u) {
+        uint32_t way_mask =
+            (mmio_read32(PL310_BASE + PL310_REG_TYPE) & (1u << 18)) ? 0xffffu : 0x00ffu;
 
         mmio_write32(PL310_BASE + PL310_REG_CLEAN_INV_WAY, way_mask);
-        for (uint32_t i = 0u; i < 1'000'000u; i++) {
-            if ((mmio_read32(PL310_BASE + PL310_REG_CLEAN_INV_WAY) & way_mask) == 0u) {
-                break;
-            }
+        for (uint32_t i = 0u;
+             i < 1'000'000u && (mmio_read32(PL310_BASE + PL310_REG_CLEAN_INV_WAY) & way_mask);
+             i++) {
         }
 
         mmio_write32(PL310_BASE + PL310_REG_CACHE_SYNC, 0u);
-        for (uint32_t i = 0u; i < 1'000'000u; i++) {
-            if ((mmio_read32(PL310_BASE + PL310_REG_CACHE_SYNC) & 1u) == 0u) {
-                break;
-            }
+        for (uint32_t i = 0u;
+             i < 1'000'000u && (mmio_read32(PL310_BASE + PL310_REG_CACHE_SYNC) & 1u);
+             i++) {
         }
 
         mmio_write32(PL310_BASE + PL310_REG_CTRL, 0u);
@@ -117,39 +103,34 @@ static void quiesce_miu_and_pl310(void)
     mmio_write32(CIF_BASE + CIF_REG_IDLETMR, 0x0000'0010u);
 
     mmio_write32(PIO_REMAP_CTL, (mmio_read32(PIO_REMAP_CTL) & ~3u) | 2u);
-    (void)mmio_read32(PIO_REMAP_CTL);
+    mmio_read32(PIO_REMAP_CTL);
     mmio_write32(PL310_BASE + PL310_REG_FILTER_END, 0x8000'0000u);
     mmio_write32(PL310_BASE + PL310_REG_FILTER_START, 0x0010'0001u);
     mmio_barrier();
 }
 
-static void quiesce_aic(void)
+static void quiesce_aic()
 {
     uint32_t info = mmio_read32(AIC_BASE + AIC_REG_INFO);
     uint32_t n_hw_irqs = info & 0x3ffu;
-    if (n_hw_irqs == 0u || n_hw_irqs > 512u) {
+    if (n_hw_irqs == 0u || n_hw_irqs > 512u)
         n_hw_irqs = 256u;
-    }
     uint32_t n_words = (n_hw_irqs + 31u) >> 5;
     uint32_t n_ext = ((info >> 16) & 0x1fu) + 1u;
-    if (n_ext > 4u) {
+    if (n_ext > 4u)
         n_ext = 2u;
-    }
 
     uint32_t glb_cfg = mmio_read32(AIC_BASE + AIC_REG_CFG);
-    glb_cfg = (glb_cfg & ~0x0000'0770u) | 0x0001'0771u; // ACG | IWT(7) | EWT(7) | IEN
-    mmio_write32(AIC_BASE + AIC_REG_CFG, glb_cfg);
+    mmio_write32(AIC_BASE + AIC_REG_CFG, (glb_cfg & ~0x0000'0770u) | 0x0001'0771u);
 
     for (uint32_t w = 0u; w < n_words; w++) {
         mmio_write32(AIC_BASE + AIC_REG_MASK_SET_BASE + (uintptr_t)w * 4u, 0xffff'ffffu);
         mmio_write32(AIC_BASE + AIC_REG_SW_CLR_BASE + (uintptr_t)w * 4u, 0xffff'ffffu);
     }
-
-    for (uint32_t i = 0u; i < n_hw_irqs; i++) {
+    for (uint32_t i = 0u; i < n_hw_irqs; i++)
         mmio_write32(AIC_BASE + AIC_REG_TARGET_BASE + (uintptr_t)i * 4u, 1u);
-    }
 
-    mmio_write32(AIC_BASE + AIC_REG_TMR_CTRL, 0x0000'000eu); // IMD | EMD | SMD, EN=0
+    mmio_write32(AIC_BASE + AIC_REG_TMR_CTRL, 0x0000'000eu);
     mmio_write32(AIC_BASE + AIC_REG_TMR_STAT, 0x0000'0007u);
     mmio_write32(AIC_BASE + AIC_REG_TMR_ST_CLR, 0x0000'0003u);
     mmio_write32(AIC_BASE + AIC_REG_IPI_CLR, 0x8000'0001u);
@@ -167,22 +148,20 @@ static void quiesce_aic(void)
     for (uint32_t i = 0u; i < 256u; i++) {
         uint32_t ack = mmio_read32(AIC_BASE + AIC_REG_IACK);
         uint32_t type = (ack >> 16) & 0x7u;
-        if (type == 0u) {
+        if (type == 0u)
             break;
-        }
         if (type == 4u) {
             mmio_write32(AIC_BASE + AIC_REG_IPI_CLR, 0x8000'0001u);
         } else if (type == 1u) {
             uint32_t irq = ack & 0x3ffu;
-            if (irq < n_hw_irqs) {
+            if (irq < n_hw_irqs)
                 mmio_write32(AIC_BASE + AIC_REG_SW_CLR_BASE + (uintptr_t)(irq >> 5) * 4u,
                              1u << (irq & 31u));
-            }
         }
     }
 }
 
-static void quiesce_platform_for_xnu(void)
+static void quiesce_platform_for_xnu()
 {
     mmio_write32(WDT_BASE + WDT_REG_CTRL, 0u);
     mmio_write32(WDT_BASE + WDT_REG_INTR, 0u);
@@ -204,34 +183,21 @@ static void quiesce_platform_for_xnu(void)
 
 static bool boot_arg_has_token(const char *args, const char *tok)
 {
-    if (args == nullptr || tok == nullptr) {
+    if (args == nullptr || tok == nullptr || tok[0] == '\0')
         return false;
-    }
-    uint32_t tlen = config_str_len(tok);
-    uint32_t i = 0u;
-    while (args[i] != '\0') {
-        while (args[i] == ' ' || args[i] == '\t') {
+    size_t tlen = strlen(tok);
+    for (uint32_t i = 0u; args[i] != '\0';) {
+        while (args[i] == ' ' || args[i] == '\t')
             i++;
-        }
-        if (args[i] == '\0') {
+        if (args[i] == '\0')
             break;
-        }
         uint32_t start = i;
-        while (args[i] != '\0' && args[i] != ' ' && args[i] != '\t') {
+        while (args[i] != '\0' && args[i] != ' ' && args[i] != '\t')
             i++;
-        }
         uint32_t wlen = i - start;
-        if (wlen >= tlen) {
-            bool eq = true;
-            for (uint32_t k = 0u; k < tlen; k++) {
-                if (args[start + k] != tok[k]) {
-                    eq = false;
-                    break;
-                }
-            }
-            if (eq && (wlen == tlen || tok[tlen - 1u] == '=')) {
-                return true;
-            }
+        if (wlen >= tlen && !memcmp(args + start, tok, tlen) &&
+            (wlen == tlen || tok[tlen - 1u] == '=')) {
+            return true;
         }
     }
     return false;
@@ -244,7 +210,22 @@ static void boot_error(const char *msg)
     printf("Boot error: %s\n\n", msg);
     io_set_color(0xffe5'e5e5u, 0xff00'0000u);
     puts("Press any button to return to menu...");
-    (void)io_btn_wait_click();
+    io_btn_wait_click();
+}
+
+static void boot_quiesce_display()
+{
+    io_set_backlight(false, 0u);
+    display_quiesce();
+}
+
+static bool boot_range_ok(uint32_t addr, uint32_t size)
+{
+    uint32_t self_start = (uint32_t)exec_self_start();
+    uint32_t self_size = (uint32_t)(exec_self_end() - exec_self_start());
+    return exec_in_dram(addr, size) &&
+           !exec_ranges_overlap(addr, size, (uint32_t)VRAM_BASE, VRAM_SIZE) &&
+           !exec_ranges_overlap(addr, size, self_start, self_size);
 }
 
 static bool boot_load_file(const char *path, uint32_t dst_addr, uint32_t size)
@@ -257,10 +238,8 @@ static bool boot_load_file(const char *path, uint32_t dst_addr, uint32_t size)
     defer io_fs_close(&f);
 
     uint8_t *out = (uint8_t *)(uintptr_t)dst_addr;
-    uint32_t rem = size;
-    while (rem > 0u) {
-        uint32_t chunk = (rem > READ_CHUNK_SIZE) ? READ_CHUNK_SIZE : rem;
-        uint32_t got = 0u;
+    for (uint32_t rem = size; rem > 0u;) {
+        uint32_t chunk = (rem > READ_CHUNK_SIZE) ? READ_CHUNK_SIZE : rem, got = 0u;
         if (!io_fs_read(&f, out, chunk, &got) || got == 0u || got > chunk) {
             boot_error("disk read failed");
             return false;
@@ -300,19 +279,16 @@ static bool boot_raw(const boot_entry_t *entry)
         boot_error("ARM entry_addr must be 4-byte aligned");
         return false;
     }
-
     if (exec_ranges_overlap(load_addr, size, (uint32_t)VRAM_BASE, VRAM_SIZE)) {
         boot_error("load_addr overlaps VRAM");
         return false;
     }
 
-    uint32_t staging_addr = 0u;
+    uint32_t staging_addr = 0u, tramp_addr = 0u;
     if (!exec_pick_staging(size, load_addr, size, &staging_addr)) {
         boot_error("no safe staging buffer in DRAM");
         return false;
     }
-
-    uint32_t tramp_addr = 0u;
     if (!exec_pick_trampoline(load_addr, size, staging_addr, size, &tramp_addr)) {
         boot_error("no safe trampoline page in DRAM");
         return false;
@@ -322,169 +298,144 @@ static bool boot_raw(const boot_entry_t *entry)
     io_clear();
     printf("Loading %s (%u bytes) -> 0x%08x...\n", entry->kernel, size, load_addr);
 
-    if (!boot_load_file(entry->kernel, staging_addr, size)) {
+    if (!boot_load_file(entry->kernel, staging_addr, size))
         return false;
-    }
-
-    if (entry->quiesce_display) {
-        io_set_backlight(false, 0u);
-        display_quiesce();
-    }
+    if (entry->quiesce_display)
+        boot_quiesce_display();
 
     exec_params_t params = {
         .dst = load_addr,
         .src = staging_addr,
         .len = size,
         .entry = entry_addr,
-        .arg0 = 0u,
-        .arg1 = 0u,
-        .arg2 = 0u,
         .flags = EXEC_FLAG_DISABLE_CACHES,
     };
     exec_jump_relocated(&params, tramp_addr);
 }
 
-static bool boot_xnu(const boot_entry_t *entry)
+static bool boot_alloc_dt(const macho_image_t *img,
+                          uint32_t dt_raw_size,
+                          uint32_t *out_phys,
+                          uint32_t *out_alloc,
+                          const char **err_msg)
 {
-    const char *dt_path =
-        (entry->devicetree[0] != '\0') ? entry->devicetree : "/boot/DeviceTree.bin";
+    uint32_t dt_phys = __builtin_align_up(img->max_paddr, 4096u);
+    uint32_t dt_alloc_size = __builtin_align_up(dt_raw_size + 64u, 4096u);
+    if (!boot_range_ok(dt_phys, dt_alloc_size)) {
+        *err_msg = "DeviceTree overlaps reserved memory";
+        return false;
+    }
+    memset_explicit((void *)(uintptr_t)dt_phys, 0, dt_alloc_size);
+    *out_phys = dt_phys;
+    *out_alloc = dt_alloc_size;
+    return true;
+}
 
+static bool boot_xnu_finalize(const macho_image_t *img,
+                              uint32_t dt_phys,
+                              uint32_t dt_raw_size,
+                              uint32_t dt_alloc_size,
+                              const void *rd_src,
+                              const char *rd_path,
+                              uint32_t rd_size,
+                              const char *bootargs,
+                              const uint8_t *ticket_hash,
+                              bool debug_enabled,
+                              bool quiesce_display,
+                              bool print_info,
+                              const char **err_msg)
+{
     uint32_t phys_base = DRAM_BASE;
     uint32_t pram_addr = DRAM_END - PRAM_SIZE;
     uint32_t vram_addr = (uint32_t)VRAM_BASE;
     uint32_t vram_size = pram_addr - vram_addr;
     uint32_t mem_size = vram_addr - phys_base;
 
-    io_set_color(0xffe5'e5e5u, 0xff00'0000u);
-    io_clear();
-    printf("Loading kernel %s...\n", entry->kernel);
-
-    macho_image_t img;
-    const char *err_msg = nullptr;
-    if (!macho_load(entry->kernel, phys_base, &img, &err_msg)) {
-        boot_error((err_msg != nullptr) ? err_msg : "Mach-O load failed");
-        return false;
-    }
-    printf("Loaded %u segments, entry=0x%08x\n", img.seg_count, img.entry_phys);
-
-    uint64_t dt_size64 = 0ull;
-    if (!io_fs_file_size(dt_path, &dt_size64) || dt_size64 == 0ull || dt_size64 > MAX_DT_SIZE) {
-        boot_error("DeviceTree not found or invalid size");
-        return false;
-    }
-    uint32_t dt_raw_size = (uint32_t)dt_size64;
-    uint32_t dt_phys = align_up(img.max_paddr, 4096u);
-    uint32_t dt_alloc_size = align_up(dt_raw_size + 64u, 4096u);
-
-    uint32_t self_start = (uint32_t)exec_self_start();
-    uint32_t self_size = (uint32_t)(exec_self_end() - exec_self_start());
-
-    if (!exec_in_dram(dt_phys, dt_alloc_size) ||
-        exec_ranges_overlap(dt_phys, dt_alloc_size, vram_addr, VRAM_SIZE) ||
-        exec_ranges_overlap(dt_phys, dt_alloc_size, self_start, self_size)) {
-        boot_error("DeviceTree overlaps reserved memory");
-        return false;
-    }
-
-    printf("Loading DeviceTree %s -> 0x%08x (%u B)...\n", dt_path, dt_phys, dt_raw_size);
-    boot_memzero((void *)(uintptr_t)dt_phys, dt_alloc_size);
-    if (!boot_load_file(dt_path, dt_phys, dt_raw_size)) {
-        return false;
-    }
-
     dt_tree_t dt;
     if (!dt_init(&dt, (void *)(uintptr_t)dt_phys, dt_raw_size, dt_alloc_size)) {
-        boot_error("invalid DeviceTree binary");
+        *err_msg = "invalid DeviceTree binary";
         return false;
     }
-
-    if (!dt_patch_s5l8940x(&dt, &img, vram_addr, vram_size, pram_addr, PRAM_SIZE, 90u, 1u)) {
-        boot_error("DeviceTree patch failed");
+    if (!dt_patch_s5l8940x(&dt, img, vram_addr, vram_size, pram_addr, PRAM_SIZE, 90u, 1u)) {
+        *err_msg = "DeviceTree patch failed";
         return false;
     }
-    dt_set_debug_enabled(&dt, entry->debug);
+    dt_set_debug_enabled(&dt, debug_enabled);
+    if (ticket_hash != nullptr)
+        dt_set_root_ticket_hash(&dt, ticket_hash);
     if (!dt_add_memory_map(&dt, "DeviceTree", dt_phys, dt_alloc_size)) {
-        boot_error("memory-map full (DeviceTree)");
+        *err_msg = "memory-map full (DeviceTree)";
         return false;
     }
 
     uint32_t cursor_phys = dt_phys + dt_alloc_size;
 
     char cmdline[256];
-    config_str_copy(cmdline, (uint32_t)sizeof(cmdline), entry->bootargs);
+    strlcpy(cmdline, bootargs, (uint32_t)sizeof(cmdline));
 
-    if (entry->ramdisk[0] != '\0') {
-        uint64_t rd_size64 = 0ull;
-        if (!io_fs_file_size(entry->ramdisk, &rd_size64) || rd_size64 == 0ull ||
-            rd_size64 > MAX_IMAGE_SIZE) {
-            boot_error("ramdisk not found or invalid size");
-            return false;
-        }
-        uint32_t rd_size = (uint32_t)rd_size64;
+    if (rd_size > 0u) {
         uint32_t rd_phys = cursor_phys;
-        uint32_t rd_alloc_size = align_up(rd_size, 4096u);
-
-        if (!exec_in_dram(rd_phys, rd_alloc_size) ||
-            exec_ranges_overlap(rd_phys, rd_alloc_size, vram_addr, VRAM_SIZE) ||
-            exec_ranges_overlap(rd_phys, rd_alloc_size, self_start, self_size)) {
-            boot_error("ramdisk overlaps reserved memory");
+        uint32_t rd_alloc_size = __builtin_align_up(rd_size, 4096u);
+        if (!boot_range_ok(rd_phys, rd_alloc_size)) {
+            *err_msg = "ramdisk overlaps reserved memory";
             return false;
         }
-
-        printf("Loading ramdisk %s -> 0x%08x (%u B)...\n", entry->ramdisk, rd_phys, rd_size);
-        boot_memzero((void *)(uintptr_t)rd_phys, rd_alloc_size);
-        if (!boot_load_file(entry->ramdisk, rd_phys, rd_size)) {
+        memset_explicit((void *)(uintptr_t)rd_phys, 0, rd_alloc_size);
+        if (rd_src != nullptr) {
+            memmove((void *)(uintptr_t)rd_phys, rd_src, rd_size);
+        } else if (rd_path != nullptr && rd_path[0] != '\0') {
+            if (print_info)
+                printf("Loading ramdisk %s -> 0x%08x (%u B)...\n", rd_path, rd_phys, rd_size);
+            if (!boot_load_file(rd_path, rd_phys, rd_size)) {
+                *err_msg = "failed to load ramdisk";
+                return false;
+            }
+        } else {
+            *err_msg = "invalid ramdisk source";
             return false;
         }
         if (!dt_add_memory_map(&dt, "RAMDisk", rd_phys, rd_alloc_size)) {
-            boot_error("memory-map full (RAMDisk)");
+            *err_msg = "memory-map full (RAMDisk)";
             return false;
         }
         cursor_phys = rd_phys + rd_alloc_size;
 
         if (!boot_arg_has_token(cmdline, "rd=")) {
-            char tmp[256];
-            config_str_copy(tmp, (uint32_t)sizeof(tmp), "rd=md0");
-            if (cmdline[0] != '\0') {
-                uint32_t p = config_str_len(tmp);
-                if (p + 1u < (uint32_t)sizeof(tmp)) {
-                    tmp[p++] = ' ';
-                    tmp[p] = '\0';
-                    config_str_copy(tmp + p, (uint32_t)sizeof(tmp) - p, cmdline);
-                }
+            if (cmdline[0] == '\0') {
+                strlcpy(cmdline, "rd=md0", (uint32_t)sizeof(cmdline));
+            } else {
+                size_t len = strlen(cmdline);
+                if (len > sizeof(cmdline) - 8u)
+                    len = sizeof(cmdline) - 8u;
+                memmove(cmdline + 7u, cmdline, len);
+                memcpy(cmdline, "rd=md0 ", 7u);
+                cmdline[7u + len] = '\0';
             }
-            config_str_copy(cmdline, (uint32_t)sizeof(cmdline), tmp);
         }
     }
 
-    uint32_t bootargs_phys = align_up(cursor_phys, 4096u);
+    uint32_t bootargs_phys = __builtin_align_up(cursor_phys, 4096u);
     uint32_t bootargs_alloc = 0x1000u;
-    uint32_t top_of_kernel_data = align_up(bootargs_phys + bootargs_alloc, 16384u);
-    uint32_t total_span = top_of_kernel_data - img.min_paddr;
+    uint32_t top_of_kernel_data = __builtin_align_up(bootargs_phys + bootargs_alloc, 16384u);
+    uint32_t total_span = top_of_kernel_data - img->min_paddr;
 
-    if (!exec_in_dram(bootargs_phys, top_of_kernel_data - bootargs_phys) ||
-        exec_ranges_overlap(
-            bootargs_phys, top_of_kernel_data - bootargs_phys, vram_addr, VRAM_SIZE) ||
-        exec_ranges_overlap(
-            bootargs_phys, top_of_kernel_data - bootargs_phys, self_start, self_size)) {
-        boot_error("BootArgs/TTB area overlaps reserved memory");
+    if (!boot_range_ok(bootargs_phys, top_of_kernel_data - bootargs_phys)) {
+        *err_msg = "BootArgs/TTB area overlaps reserved memory";
         return false;
     }
-
     if (!dt_add_memory_map(&dt, "BootArgs", bootargs_phys, bootargs_alloc)) {
-        boot_error("memory-map full (BootArgs)");
+        *err_msg = "memory-map full (BootArgs)";
         return false;
     }
 
-    boot_memzero((void *)(uintptr_t)bootargs_phys, top_of_kernel_data - bootargs_phys);
-
+    memset_explicit((void *)(uintptr_t)bootargs_phys, 0, top_of_kernel_data - bootargs_phys);
     bool text_console = boot_arg_has_token(cmdline, "-v") || boot_arg_has_token(cmdline, "-s") ||
                         boot_arg_has_token(cmdline, "debug=");
 
     xnu_boot_args_t *ba = (xnu_boot_args_t *)(uintptr_t)bootargs_phys;
     ba->revision = XNU_BOOT_ARGS_REV;
     ba->version = XNU_BOOT_ARGS_VER;
-    ba->virt_base = img.virt_base;
+    ba->virt_base = img->virt_base;
     ba->phys_base = phys_base;
     ba->mem_size = mem_size;
     ba->top_of_kernel_data = top_of_kernel_data;
@@ -493,35 +444,20 @@ static bool boot_xnu(const boot_entry_t *entry)
     ba->video.v_row_bytes = DISPLAY_STRIDE;
     ba->video.v_width = DISPLAY_WIDTH;
     ba->video.v_height = DISPLAY_HEIGHT;
-    ba->video.v_depth = 0x0000'0120u; // 32bpp, rotate=1 (90 deg), scale=1 (1-1=0)
+    ba->video.v_depth = 0x0000'0120u;
     ba->machine_type = 0u;
-    ba->device_tree_p = img.virt_base + (dt_phys - phys_base);
+    ba->device_tree_p = img->virt_base + (dt_phys - phys_base);
     ba->device_tree_len = dt_alloc_size;
-    config_str_copy(ba->command_line, (uint32_t)sizeof(ba->command_line), cmdline);
+    strlcpy(ba->command_line, cmdline, (uint32_t)sizeof(ba->command_line));
 
     uint32_t tramp_addr = 0u;
-    if (!exec_pick_trampoline(img.min_paddr, total_span, 0u, 0u, &tramp_addr)) {
-        boot_error("no safe trampoline page in DRAM");
+    if (!exec_pick_trampoline(img->min_paddr, total_span, 0u, 0u, &tramp_addr)) {
+        *err_msg = "no safe trampoline page in DRAM";
         return false;
     }
 
     pmgr_xnu_info_t pm = {};
     pmgr_prepare_for_xnu(&pm);
-
-    printf("BootArgs @ 0x%08x, topOfKernelData=0x%08x\n", bootargs_phys, top_of_kernel_data);
-    printf("Args: [%s]\n", ba->command_line);
-    printf("PMGR pre : cpu=0x%08x perf=0x%08x pll0=0x%08x b0=0x%02x b2=0x%02x\n",
-           pm.pre_cpu_cfg,
-           pm.pre_perf_ctl,
-           pm.pre_pll0,
-           (uint32_t)pm.pre_buck0,
-           (uint32_t)pm.pre_buck2);
-    printf("PMGR post: cpu=0x%08x perf=0x%08x pll0=0x%08x cpu1=0x%08x (~%u MHz)\n",
-           pm.post_cpu_cfg,
-           pm.post_perf_ctl,
-           pm.post_pll0,
-           pm.post_cpu1_ps,
-           pm.cpu_mhz);
 
     {
         char sn[20] = {};
@@ -567,41 +503,161 @@ static bool boot_xnu(const boot_entry_t *entry)
                    sd.sample_w0);
         }
     }
-
-    puts("Booting XNU...");
-
-    if (entry->quiesce_display) {
-        io_set_backlight(false, 0u);
-        display_quiesce();
+    if (print_info) {
+        printf("BootArgs @ 0x%08x, topOfKernelData=0x%08x\n", bootargs_phys, top_of_kernel_data);
+        printf("Args: [%s]\n", ba->command_line);
+        printf("PMGR pre : cpu=0x%08x perf=0x%08x pll0=0x%08x b0=0x%02x b2=0x%02x\n",
+               pm.pre_cpu_cfg,
+               pm.pre_perf_ctl,
+               pm.pre_pll0,
+               (uint32_t)pm.pre_buck0,
+               (uint32_t)pm.pre_buck2);
+        printf("PMGR post: cpu=0x%08x perf=0x%08x pll0=0x%08x cpu1=0x%08x (~%u MHz)\n",
+               pm.post_cpu_cfg,
+               pm.post_perf_ctl,
+               pm.post_pll0,
+               pm.post_cpu1_ps,
+               pm.cpu_mhz);
+        puts("Booting XNU...");
     }
+
+    if (quiesce_display)
+        boot_quiesce_display();
 
     quiesce_platform_for_xnu();
 
     exec_params_t params = {
-        .dst = img.min_paddr,
-        .src = img.min_paddr,
+        .dst = img->min_paddr,
+        .src = img->min_paddr,
         .len = total_span,
-        .entry = img.entry_phys,
+        .entry = img->entry_phys,
         .arg0 = bootargs_phys,
-        .arg1 = 0u,
-        .arg2 = 0u,
         .flags = EXEC_FLAG_DISABLE_CACHES,
     };
     exec_jump_relocated(&params, tramp_addr);
+}
+
+bool boot_xnu_mem(const macho_image_t *img,
+                  const void *dt_src,
+                  uint32_t dt_raw_size,
+                  const void *rd_src,
+                  uint32_t rd_size,
+                  const char *bootargs,
+                  const uint8_t *ticket_hash,
+                  bool debug_enabled,
+                  bool quiesce_display,
+                  const char **err_msg)
+{
+    if (img == nullptr || dt_src == nullptr || dt_raw_size == 0u || dt_raw_size > MAX_DT_SIZE) {
+        *err_msg = "invalid DeviceTree buffer";
+        return false;
+    }
+
+    uint32_t dt_phys = 0u, dt_alloc_size = 0u;
+    if (!boot_alloc_dt(img, dt_raw_size, &dt_phys, &dt_alloc_size, err_msg))
+        return false;
+    memmove((void *)(uintptr_t)dt_phys, dt_src, dt_raw_size);
+
+    return boot_xnu_finalize(img,
+                             dt_phys,
+                             dt_raw_size,
+                             dt_alloc_size,
+                             rd_src,
+                             rd_size,
+                             bootargs,
+                             nullptr,
+                             ticket_hash,
+                             debug_enabled,
+                             quiesce_display,
+                             false,
+                             err_msg);
+}
+
+static bool boot_xnu(const boot_entry_t *entry)
+{
+    const char *dt_path =
+        (entry->devicetree[0] != '\0') ? entry->devicetree : "/boot/DeviceTree.bin";
+
+    io_set_color(0xffe5'e5e5u, 0xff00'0000u);
+    io_clear();
+    printf("Loading kernel %s...\n", entry->kernel);
+
+    macho_image_t img;
+    const char *err_msg = nullptr;
+    if (!macho_load(entry->kernel, DRAM_BASE, &img, &err_msg)) {
+        boot_error((err_msg != nullptr) ? err_msg : "Mach-O load failed");
+        return false;
+    }
+    printf("Loaded %u segments, entry=0x%08x\n", img.seg_count, img.entry_phys);
+
+    uint64_t dt_size64 = 0ull;
+    if (!io_fs_file_size(dt_path, &dt_size64) || dt_size64 == 0ull || dt_size64 > MAX_DT_SIZE) {
+        boot_error("DeviceTree not found or invalid size");
+        return false;
+    }
+
+    uint32_t dt_raw_size = (uint32_t)dt_size64, dt_phys = 0u, dt_alloc_size = 0u;
+    if (!boot_alloc_dt(&img, dt_raw_size, &dt_phys, &dt_alloc_size, &err_msg)) {
+        boot_error(err_msg);
+        return false;
+    }
+    printf("Loading DeviceTree %s -> 0x%08x (%u B)...\n", dt_path, dt_phys, dt_raw_size);
+    if (!boot_load_file(dt_path, dt_phys, dt_raw_size))
+        return false;
+
+    uint32_t rd_size = 0u;
+    const char *rd_path = nullptr;
+    if (entry->ramdisk[0] != '\0') {
+        uint64_t rd_size64 = 0ull;
+        if (!io_fs_file_size(entry->ramdisk, &rd_size64) || rd_size64 == 0ull ||
+            rd_size64 > MAX_IMAGE_SIZE) {
+            boot_error("ramdisk not found or invalid size");
+            return false;
+        }
+        rd_size = (uint32_t)rd_size64;
+        rd_path = entry->ramdisk;
+    }
+
+    if (!boot_xnu_finalize(&img,
+                           dt_phys,
+                           dt_raw_size,
+                           dt_alloc_size,
+                           nullptr,
+                           rd_path,
+                           rd_size,
+                           entry->bootargs,
+                           nullptr,
+                           entry->debug,
+                           entry->quiesce_display,
+                           true,
+                           &err_msg)) {
+        boot_error((err_msg != nullptr) ? err_msg : "XNU boot failed");
+        return false;
+    }
+    return true;
+}
+
+bool boot_xnu_from_fs(const char *kernel_path, const char *dt_path, const char *bootargs)
+{
+    boot_entry_t ent = {.type = BOOT_TYPE_XNU};
+    strlcpy(ent.kernel, kernel_path, (uint32_t)sizeof(ent.kernel));
+    if (dt_path != nullptr)
+        strlcpy(ent.devicetree, dt_path, (uint32_t)sizeof(ent.devicetree));
+    if (bootargs != nullptr)
+        strlcpy(ent.bootargs, bootargs, (uint32_t)sizeof(ent.bootargs));
+    return boot_xnu(&ent);
 }
 
 bool boot_execute(const boot_entry_t *entry)
 {
     if (entry->type == BOOT_TYPE_REBOOT) {
         io_reboot();
-    }
-    if (entry->type == BOOT_TYPE_RAW) {
+    } else if (entry->type == BOOT_TYPE_RAW) {
         return boot_raw(entry);
-    }
-    if (entry->type == BOOT_TYPE_XNU) {
+    } else if (entry->type == BOOT_TYPE_XNU) {
         return boot_xnu(entry);
+    } else {
+        boot_error("unknown boot entry type");
+        return false;
     }
-
-    boot_error("unknown boot entry type");
-    return false;
 }
