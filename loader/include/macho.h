@@ -21,3 +21,8 @@ typedef struct {
 } macho_image_t;
 
 bool macho_load(const char *path, uint32_t phys_base, macho_image_t *out, const char **err_msg);
+bool macho_load_mem(const void *buf,
+                    uint32_t buf_size,
+                    uint32_t phys_base,
+                    macho_image_t *out,
+                    const char **err_msg);
