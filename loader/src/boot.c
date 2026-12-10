@@ -1,5 +1,6 @@
 #include <boot.h>
 #include <devicetree.h>
+#include <dfu.h>
 #include <display.h>
 #include <exec.h>
 #include <hw_regs.h>
@@ -613,7 +614,11 @@ bool boot_xnu_from_fs(const char *kernel_path, const char *dt_path, const char *
 
 bool boot_execute(const boot_entry_t *entry)
 {
-    if (entry->type == BOOT_TYPE_REBOOT) {
+    if (entry->type == BOOT_TYPE_DFU) {
+        return dfu_boot();
+    } else if (entry->type == BOOT_TYPE_RECOVERY) {
+        return recovery_boot();
+    } else if (entry->type == BOOT_TYPE_REBOOT) {
         io_reboot();
     } else if (entry->type == BOOT_TYPE_RAW) {
         return boot_raw(entry);

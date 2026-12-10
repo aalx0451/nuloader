@@ -45,6 +45,11 @@ static void menu_print_centered(uint32_t row0, const char *s, uint32_t fg, uint3
         putc(s[i]);
 }
 
+static bool menu_entry_editable(const boot_entry_t *e)
+{
+    return e->type != BOOT_TYPE_REBOOT && e->type != BOOT_TYPE_DFU && e->type != BOOT_TYPE_RECOVERY;
+}
+
 static void menu_draw_entry(uint32_t base_row,
                             uint32_t box_col,
                             uint32_t box_w,
@@ -81,7 +86,9 @@ static void menu_draw_status(uint32_t row0, bool autoboot, uint32_t rem_sec, con
         return;
     }
 
-    const char *msg = (e->type == BOOT_TYPE_REBOOT)   ? "Reboot device into iOS"
+    const char *msg = (e->type == BOOT_TYPE_RECOVERY) ? "Enter USB Recovery Mode (05AC:1281)"
+                      : (e->type == BOOT_TYPE_DFU)    ? "Enter USB kDFU Mode (05AC:1227)"
+                      : (e->type == BOOT_TYPE_REBOOT) ? "Reboot device into iOS"
                       : (e->bootargs[0] != '\0')      ? e->bootargs
                                                       : e->kernel;
     menu_print_centered(row0, msg, MENU_SCREEN_FG, MENU_SCREEN_BG);
@@ -89,10 +96,10 @@ static void menu_draw_status(uint32_t row0, bool autoboot, uint32_t rem_sec, con
 
 static void menu_draw_hint(uint32_t row0, bool editor, const boot_entry_t *e)
 {
-    bool can_edit = editor && (e->type != BOOT_TYPE_REBOOT);
     menu_print_centered(row0,
-                        can_edit ? "Vol+/Vol-: move   Power: boot   Hold Power: args"
-                                 : "Vol+/Vol-: move   Power: boot",
+                        (editor && menu_entry_editable(e))
+                            ? "Vol+/Vol-: move   Power: boot   Hold Power: args"
+                            : "Vol+/Vol-: move   Power: boot",
                         MENU_SCREEN_FG,
                         MENU_SCREEN_BG);
 }
@@ -334,7 +341,7 @@ uint32_t menu_run(const loader_cfg_t *cfg,
                 held_ms++;
             }
             if (held_ms >= POWER_EDIT_MS && cfg->editor &&
-                entries[selected].type != BOOT_TYPE_REBOOT) {
+                menu_entry_editable(&entries[selected])) {
                 menu_edit_bootargs(&entries[selected]);
                 prev_up = btn_pressed(BTN_VOL_UP);
                 prev_dn = btn_pressed(BTN_VOL_DOWN);

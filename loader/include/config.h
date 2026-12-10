@@ -9,7 +9,9 @@ typedef enum : uint32_t {
     BOOT_TYPE_RAW = 0u,
     BOOT_TYPE_REBOOT = 1u,
     BOOT_TYPE_XNU = 2u,
-    BOOT_TYPE_UNKNOWN = 3u,
+    BOOT_TYPE_DFU = 3u,
+    BOOT_TYPE_RECOVERY = 4u,
+    BOOT_TYPE_UNKNOWN = 5u,
 } boot_type_t;
 
 typedef struct {
