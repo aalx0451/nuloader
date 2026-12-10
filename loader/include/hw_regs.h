@@ -27,9 +27,14 @@ constexpr uint32_t PMGR_PS_SCU = 0x04u;
 constexpr uint32_t PMGR_PS_L2RAM0 = 0x05u;
 constexpr uint32_t PMGR_PS_L2RAM1 = 0x06u;
 constexpr uint32_t PMGR_PS_CPU_REGS = 0x07u;
+constexpr uint32_t PMGR_PS_UPERF = 0x20u;
+constexpr uint32_t PMGR_PS_USBOTG0 = 0x21u;
+constexpr uint32_t PMGR_PS_USBPHY = 0x26u;
 constexpr uint32_t PMGR_PS_I2C0 = 0x46u;
 constexpr uint32_t PMGR_CLK_I2C0_A = 0x12u;
+constexpr uint32_t PMGR_CLK_UPERF = 0x19u;
 constexpr uint32_t PMGR_CLK_I2C0_B = 0x27u;
+constexpr uint32_t PMGR_CLK_USBPHY = 0x2du;
 
 // PLL Registers & Clocks (S5L8940X PMGR 1.10)
 constexpr uint32_t PMGR_PLL0_CTL = 0x0000u;
@@ -86,6 +91,8 @@ constexpr uint32_t PMGR_EMA_CTL_SPIN = (1u << 16);
 
 constexpr uint32_t PMGR_SCRATCH0 = 0x6000u;
 constexpr uint32_t PMGR_SCRATCH1 = 0x6004u;
+constexpr uint32_t PMGR_SCRATCH14 = 0x6038u;
+constexpr uint32_t PMGR_SCRATCH15 = 0x603cu;
 
 constexpr uint32_t PMGR_CLK_DIV_MASK = 0x1fu;
 constexpr uint32_t PMGR_CLK_VID0 = 0x09u;
@@ -317,3 +324,81 @@ constexpr uint32_t ECC_REG_RESULT = 0x0cu;
 constexpr uint32_t ECC_REG_PND = 0x10u;
 constexpr uint32_t ECC_REG_MASK = 0x14u;
 constexpr uint32_t ECC_REG_FIFO_PTR = 0x2cu;
+
+// USB Bridges & PHY & OTG
+constexpr uintptr_t UPERF_WIDGETS_BASE = 0x36e0'0000u;
+constexpr uint32_t UPERF_REG_OTG_QOS = 0x14u;
+constexpr uint32_t UPERF_REG_OTG_CACHE = 0x18u;
+
+constexpr uintptr_t CDIO_WIDGETS_BASE = 0x3fe0'0000u;
+constexpr uint32_t CDIO_REG_UPERF_RTLIMIT = 0x48u;
+constexpr uint32_t CDIO_REG_UPERF_WTLIMIT = 0x4cu;
+constexpr uint32_t CDIO_REG_UPERF_WGATHER = 0x50u;
+
+constexpr uintptr_t USBPHY_BASE = 0x3600'0000u;
+constexpr uint32_t USBPHY_REG_PHYPWR = 0x00u;
+constexpr uint32_t USBPHY_REG_PHYCON = 0x04u;
+constexpr uint32_t USBPHY_REG_URSTCON = 0x08u;
+constexpr uint32_t USBPHY_REG_UVLDCON = 0x1cu;
+constexpr uint32_t USBPHY_REG_UCONDET = 0x28u;
+constexpr uint32_t USBPHY_REG_UOTGTUNE1 = 0x40u;
+constexpr uint32_t USBPHY_REG_UOTGTUNE2 = 0x44u;
+constexpr uint32_t USBPHY_REG_USBHOSTSET = 0x60u;
+constexpr uint32_t USBPHY_S5L8940X_TUNE1 = 0x0349u;
+constexpr uint32_t USBPHY_S5L8940X_TUNE2 = 0x0f13u;
+
+constexpr uintptr_t USBOTG_BASE = 0x3610'0000u;
+constexpr uint32_t USBOTG_REG_GAHBCFG = 0x0008u;
+constexpr uint32_t USBOTG_REG_GUSBCFG = 0x000cu;
+constexpr uint32_t USBOTG_REG_GRSTCTL = 0x0010u;
+constexpr uint32_t USBOTG_REG_GINTSTS = 0x0014u;
+constexpr uint32_t USBOTG_REG_GINTMSK = 0x0018u;
+constexpr uint32_t USBOTG_REG_GRXFSIZ = 0x0024u;
+constexpr uint32_t USBOTG_REG_GNPTXFSIZ = 0x0028u;
+constexpr uint32_t USBOTG_REG_GSNPSID = 0x0040u;
+constexpr uint32_t USBOTG_REG_GHWCFG3 = 0x004cu;
+constexpr uint32_t USBOTG_REG_DCFG = 0x0800u;
+constexpr uint32_t USBOTG_REG_DCTL = 0x0804u;
+constexpr uint32_t USBOTG_REG_DSTS = 0x0808u;
+constexpr uint32_t USBOTG_REG_DIEPMSK = 0x0810u;
+constexpr uint32_t USBOTG_REG_DOEPMSK = 0x0814u;
+constexpr uint32_t USBOTG_REG_DAINT = 0x0818u;
+constexpr uint32_t USBOTG_REG_DAINTMSK = 0x081cu;
+constexpr uint32_t USBOTG_REG_PCGCCTL = 0x0e00u;
+
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DPTXFSIZ(uint32_t fifo)
+{
+    return 0x0104u + (fifo - 1u) * 4u;
+}
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DIEPCTL(uint32_t ep)
+{
+    return 0x0900u + ep * 0x20u;
+}
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DIEPINT(uint32_t ep)
+{
+    return 0x0908u + ep * 0x20u;
+}
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DIEPTSIZ(uint32_t ep)
+{
+    return 0x0910u + ep * 0x20u;
+}
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DIEPDMA(uint32_t ep)
+{
+    return 0x0914u + ep * 0x20u;
+}
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DOEPCTL(uint32_t ep)
+{
+    return 0x0b00u + ep * 0x20u;
+}
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DOEPINT(uint32_t ep)
+{
+    return 0x0b08u + ep * 0x20u;
+}
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DOEPTSIZ(uint32_t ep)
+{
+    return 0x0b10u + ep * 0x20u;
+}
+[[gnu::always_inline]] static inline uint32_t USBOTG_REG_DOEPDMA(uint32_t ep)
+{
+    return 0x0b14u + ep * 0x20u;
+}
