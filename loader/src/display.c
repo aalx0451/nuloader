@@ -1,4 +1,5 @@
 #include <display.h>
+#include <glyph.h>
 #include <gpio.h>
 #include <hw_regs.h>
 #include <mipi.h>
@@ -222,7 +223,39 @@ void display_clear(uint32_t argb)
     display_fill_rect(0u, 0u, DISPLAY_WIDTH, DISPLAY_HEIGHT, argb);
 }
 
-void display_quiesce(void)
+void display_draw_splash(const char *text, uint32_t fg, uint32_t bg)
+{
+    display_clear(bg);
+    if (text == nullptr || text[0] == '\0')
+        return;
+
+    constexpr uint32_t GLYPH_W = 20u, GLYPH_H = 40u; // 2.5x scaling: 8x16 -> 20x40
+    uint32_t max_chars = (DISPLAY_WIDTH - 32u) / GLYPH_W;
+    uint32_t len = (uint32_t)strlen(text);
+    if (len > max_chars)
+        len = max_chars;
+    if (len == 0u)
+        return;
+
+    uint32_t start_x = (DISPLAY_WIDTH - len * GLYPH_W) / 2u;
+    uint32_t start_y = (DISPLAY_HEIGHT - GLYPH_H) / 2u;
+
+    for (uint32_t i = 0u; i < len; i++) {
+        const uint8_t *glyph = font_glyph((uint8_t)text[i]);
+        uint32_t gx = start_x + i * GLYPH_W;
+        for (uint32_t dy = 0u; dy < GLYPH_H; dy++) {
+            uint8_t bits = glyph[(dy * 2u) / 5u];
+            volatile uint32_t *dst =
+                (volatile uint32_t *)(VRAM_BASE + (uintptr_t)(start_y + dy) * DISPLAY_STRIDE);
+            for (uint32_t dx = 0u; dx < GLYPH_W; dx++)
+                if (bits & (0x80u >> ((dx * 2u) / 5u)))
+                    dst[gx + dx] = fg;
+        }
+    }
+    vram_flush();
+}
+
+void display_quiesce()
 {
     mipi_dsim_set_video(false);
     rgbout_enable(false);

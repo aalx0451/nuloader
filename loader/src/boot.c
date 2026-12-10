@@ -339,6 +339,7 @@ static bool boot_xnu_finalize(const macho_image_t *img,
                               const char *rd_path,
                               uint32_t rd_size,
                               const char *bootargs,
+                              const char *splash,
                               const uint8_t *ticket_hash,
                               bool debug_enabled,
                               bool quiesce_display,
@@ -479,6 +480,8 @@ static bool boot_xnu_finalize(const macho_image_t *img,
 
     if (quiesce_display)
         boot_quiesce_display();
+    else if (splash != nullptr && splash[0] != '\0')
+        display_draw_splash(splash, 0xffff'ffffu, 0xff00'0000u);
 
     quiesce_platform_for_xnu();
 
@@ -519,6 +522,7 @@ bool boot_xnu_mem(const macho_image_t *img,
                              dt_raw_size,
                              dt_alloc_size,
                              rd_src,
+                             nullptr,
                              rd_size,
                              bootargs,
                              nullptr,
@@ -582,6 +586,7 @@ static bool boot_xnu(const boot_entry_t *entry)
                            rd_path,
                            rd_size,
                            entry->bootargs,
+                           entry->splash,
                            nullptr,
                            entry->debug,
                            entry->quiesce_display,

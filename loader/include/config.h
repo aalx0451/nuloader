@@ -28,6 +28,7 @@ typedef struct {
     char devicetree[256];
     char ramdisk[256];
     char bootargs[256];
+    char splash[128];
 } boot_entry_t;
 
 typedef struct {
