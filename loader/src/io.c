@@ -8,11 +8,15 @@
 #include <timer.h>
 #include <wdt.h>
 
+#include <stdcountof.h>
+#include <stddefer.h>
+#include <string.h>
+
 constexpr uint32_t IO_BTN_POLL_US = 1'000u;
 
-static uint64_t g_boot_ticks = 0ull;
-static bool g_bl_on = false;
-static uint16_t g_bl_level = 0u;
+static uint64_t g_boot_ticks;
+static bool g_bl_on;
+static uint16_t g_bl_level;
 
 static int out_char(char ch)
 {
@@ -23,35 +27,20 @@ static int out_char(char ch)
 static int out_repeat(char ch, uint32_t count)
 {
     int written = 0;
-    for (uint32_t i = 0u; i < count; i++) {
+    for (uint32_t i = 0u; i < count; i++)
         written += out_char(ch);
-    }
     return written;
 }
 
 static int out_str(const char *s, uint32_t width, bool left_align)
 {
-    if (s == nullptr) {
+    if (s == nullptr)
         s = "(null)";
-    }
-
-    uint32_t len = 0u;
-    while (s[len] != '\0') {
-        len++;
-    }
-
-    int written = 0;
-    uint32_t pad = (width > len) ? (width - len) : 0u;
-    if (!left_align) {
-        written += out_repeat(' ', pad);
-    }
-    for (uint32_t i = 0u; i < len; i++) {
+    uint32_t len = (uint32_t)strlen(s), pad = (width > len) ? (width - len) : 0u;
+    int written = left_align ? 0 : out_repeat(' ', pad);
+    for (uint32_t i = 0u; i < len; i++)
         written += out_char(s[i]);
-    }
-    if (left_align) {
-        written += out_repeat(' ', pad);
-    }
-    return written;
+    return written + (left_align ? out_repeat(' ', pad) : 0);
 }
 
 static int out_uint(uint64_t val,
@@ -65,50 +54,34 @@ static int out_uint(uint64_t val,
 {
     char buf[64];
     uint32_t digits = 0u;
-
     do {
         uint32_t d = (uint32_t)(val % base);
         val /= base;
         buf[digits++] = (char)((d < 10u) ? ('0' + d) : ((upper ? 'A' : 'a') + (d - 10u)));
     } while (val != 0ull);
 
-    uint32_t prefix_len = neg ? 1u : 0u;
-    if (prefix != nullptr) {
-        while (prefix[prefix_len - (neg ? 1u : 0u)] != '\0') {
-            prefix_len++;
-        }
-    }
-
+    uint32_t prefix_len = (neg ? 1u : 0u) + ((prefix != nullptr) ? (uint32_t)strlen(prefix) : 0u);
     uint32_t total = prefix_len + digits;
     uint32_t pad = (width > total) ? (width - total) : 0u;
 
     int written = 0;
-    if (!left_align && !zero_pad) {
+    if (!left_align && !zero_pad)
         written += out_repeat(' ', pad);
-    }
-    if (neg) {
+    if (neg)
         written += out_char('-');
-    }
-    if (prefix != nullptr) {
-        for (const char *p = prefix; *p != '\0'; p++) {
+    if (prefix != nullptr)
+        for (const char *p = prefix; *p != '\0'; p++)
             written += out_char(*p);
-        }
-    }
-    if (!left_align && zero_pad) {
+    if (!left_align && zero_pad)
         written += out_repeat('0', pad);
-    }
-
-    while (digits > 0u) {
+    while (digits > 0u)
         written += out_char(buf[--digits]);
-    }
-
-    if (left_align) {
+    if (left_align)
         written += out_repeat(' ', pad);
-    }
     return written;
 }
 
-void io_init(void)
+void io_init()
 {
     g_boot_ticks = timer_ticks();
 
@@ -125,26 +98,25 @@ void io_init(void)
 
 void io_set_backlight(bool on, uint16_t level)
 {
-    if (level > PMU_BL_LEVEL_MAX) {
+    if (level > PMU_BL_LEVEL_MAX)
         level = PMU_BL_LEVEL_MAX;
-    }
     g_bl_on = on;
     g_bl_level = on ? level : 0u;
     pmu_backlight_set(on, g_bl_level);
 }
 
-bool io_backlight_on(void) { return g_bl_on; }
-uint16_t io_backlight_level(void) { return g_bl_level; }
+bool io_backlight_on() { return g_bl_on; }
+uint16_t io_backlight_level() { return g_bl_level; }
 
-[[noreturn]] void io_reboot(void)
+[[noreturn]] void io_reboot()
 {
     io_set_backlight(false, 0u);
     display_quiesce();
     wdt_reboot();
 }
 
-void io_clear(void) { acon_clear(); }
-void io_console_reset(void) { acon_reset(); }
+void io_clear() { acon_clear(); }
+void io_console_reset() { acon_reset(); }
 
 void io_set_color(uint32_t fg, uint32_t bg)
 {
@@ -162,59 +134,44 @@ void putc(char ch) { acon_putc(ch); }
 int puts(const char *s)
 {
     int n = out_str(s, 0u, false);
-    n += out_char('\n');
-    return n;
+    return n + out_char('\n');
 }
 
-__attribute__((format(printf, 1, 0))) int vprintf(const char *fmt, va_list ap)
+[[gnu::format(printf, 1, 0)]] int vprintf(const char *fmt, va_list ap)
 {
-    if (fmt == nullptr) {
+    if (fmt == nullptr)
         return 0;
-    }
 
     int written = 0;
     while (*fmt != '\0') {
         if (*fmt != '%') {
-            written += out_char(*fmt);
-            fmt++;
+            written += out_char(*fmt++);
             continue;
         }
-
-        fmt++;
-        if (*fmt == '\0') {
+        if (*++fmt == '\0')
             break;
-        }
 
-        bool left_align = false;
-        bool zero_pad = false;
-        while (*fmt == '-' || *fmt == '0') {
-            if (*fmt == '-') {
+        bool left_align = false, zero_pad = false;
+        for (; *fmt == '-' || *fmt == '0'; fmt++) {
+            if (*fmt == '-')
                 left_align = true;
-            } else {
+            else
                 zero_pad = true;
-            }
-            fmt++;
         }
-        if (left_align) {
+        if (left_align)
             zero_pad = false;
-        }
 
         uint32_t width = 0u;
-        while (*fmt >= '0' && *fmt <= '9') {
+        for (; *fmt >= '0' && *fmt <= '9'; fmt++)
             width = width * 10u + (uint32_t)(*fmt - '0');
-            fmt++;
-        }
 
         uint32_t len_mod = 0u;
-        while (*fmt == 'l') {
+        for (; *fmt == 'l'; fmt++)
             len_mod++;
-            fmt++;
-        }
 
         char spec = *fmt;
-        if (spec == '\0') {
+        if (spec == '\0')
             break;
-        }
         fmt++;
 
         switch (spec) {
@@ -223,30 +180,21 @@ __attribute__((format(printf, 1, 0))) int vprintf(const char *fmt, va_list ap)
             break;
         case 'c': {
             char c = (char)va_arg(ap, int);
-            if (!left_align && width > 1u) {
+            if (!left_align && width > 1u)
                 written += out_repeat(' ', width - 1u);
-            }
             written += out_char(c);
-            if (left_align && width > 1u) {
+            if (left_align && width > 1u)
                 written += out_repeat(' ', width - 1u);
-            }
             break;
         }
-        case 's': {
-            const char *s = va_arg(ap, const char *);
-            written += out_str(s, width, left_align);
+        case 's':
+            written += out_str(va_arg(ap, const char *), width, left_align);
             break;
-        }
         case 'd':
         case 'i': {
-            int64_t sval = 0;
-            if (len_mod >= 2u) {
-                sval = va_arg(ap, long long);
-            } else if (len_mod == 1u) {
-                sval = (int64_t)va_arg(ap, long);
-            } else {
-                sval = (int64_t)va_arg(ap, int);
-            }
+            int64_t sval = (len_mod >= 2u)   ? va_arg(ap, long long)
+                           : (len_mod == 1u) ? (int64_t)va_arg(ap, long)
+                                             : (int64_t)va_arg(ap, int);
             bool neg = sval < 0;
             uint64_t uval = neg ? (0ull - (uint64_t)sval) : (uint64_t)sval;
             written += out_uint(uval, 10u, false, neg, nullptr, width, zero_pad, left_align);
@@ -255,21 +203,21 @@ __attribute__((format(printf, 1, 0))) int vprintf(const char *fmt, va_list ap)
         case 'u':
         case 'x':
         case 'X': {
-            uint64_t uval = 0ull;
-            if (len_mod >= 2u) {
-                uval = va_arg(ap, unsigned long long);
-            } else if (len_mod == 1u) {
-                uval = (uint64_t)va_arg(ap, unsigned long);
-            } else {
-                uval = (uint64_t)va_arg(ap, unsigned int);
-            }
-            uint32_t base = (spec == 'u') ? 10u : 16u;
-            bool upper = (spec == 'X');
-            written += out_uint(uval, base, upper, false, nullptr, width, zero_pad, left_align);
+            uint64_t uval = (len_mod >= 2u)   ? va_arg(ap, unsigned long long)
+                            : (len_mod == 1u) ? (uint64_t)va_arg(ap, unsigned long)
+                                              : (uint64_t)va_arg(ap, unsigned int);
+            written += out_uint(uval,
+                                (spec == 'u') ? 10u : 16u,
+                                spec == 'X',
+                                false,
+                                nullptr,
+                                width,
+                                zero_pad,
+                                left_align);
             break;
         }
         case 'p': {
-            uintptr_t ptr = (uintptr_t)va_arg(ap, const void *);
+            auto ptr = (uintptr_t)va_arg(ap, const void *);
             written += out_uint((uint64_t)ptr,
                                 16u,
                                 false,
@@ -281,16 +229,14 @@ __attribute__((format(printf, 1, 0))) int vprintf(const char *fmt, va_list ap)
             break;
         }
         default:
-            written += out_char('%');
-            written += out_char(spec);
+            written += out_char('%') + out_char(spec);
             break;
         }
     }
-
     return written;
 }
 
-__attribute__((format(printf, 1, 2))) int printf(const char *fmt, ...)
+[[gnu::format(printf, 1, 2)]] int printf(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -301,24 +247,21 @@ __attribute__((format(printf, 1, 2))) int printf(const char *fmt, ...)
 
 void io_hexdump(const void *data, uint32_t len, uint64_t base_addr)
 {
-    if (data == nullptr || len == 0u) {
+    if (data == nullptr || len == 0u)
         return;
-    }
     const uint8_t *p = (const uint8_t *)data;
     for (uint32_t off = 0u; off < len; off += 16u) {
         printf("%08llx: ", (unsigned long long)(base_addr + off));
         for (uint32_t i = 0u; i < 16u; i++) {
-            if (off + i < len) {
+            if (off + i < len)
                 printf("%02x ", (uint32_t)p[off + i]);
-            } else {
+            else
                 out_repeat(' ', 3u);
-            }
-            if (i == 7u) {
+            if (i == 7u)
                 putc(' ');
-            }
         }
         putc('|');
-        for (uint32_t i = 0u; i < 16u && (off + i) < len; i++) {
+        for (uint32_t i = 0u; i < 16u && off + i < len; i++) {
             uint8_t c = p[off + i];
             putc((c >= 0x20u && c <= 0x7eu) ? (char)c : '.');
         }
@@ -326,12 +269,9 @@ void io_hexdump(const void *data, uint32_t len, uint64_t base_addr)
     }
 }
 
-uint64_t io_ticks(void) { return timer_ticks(); }
-
-uint64_t io_uptime_us(void) { return (timer_ticks() - g_boot_ticks) / TIMER_TICKS_PER_US; }
-
-uint64_t io_uptime_ms(void) { return io_uptime_us() / 1000ull; }
-
+uint64_t io_ticks() { return timer_ticks(); }
+uint64_t io_uptime_us() { return (timer_ticks() - g_boot_ticks) / TIMER_TICKS_PER_US; }
+uint64_t io_uptime_ms() { return io_uptime_us() / 1000ull; }
 void io_delay_us(uint32_t us) { timer_delay_us(us); }
 
 void io_delay_ms(uint32_t ms)
@@ -357,45 +297,41 @@ bool btn_pressed(btn_id_t btn)
     }
 }
 
-uint32_t btn_mask(void)
+uint32_t btn_mask()
 {
-    uint32_t mask = 0u;
-    if (btn_pressed(BTN_POWER)) {
-        mask |= BTN_MASK_POWER;
+    return (btn_pressed(BTN_POWER) ? BTN_MASK_POWER : 0u) |
+           (btn_pressed(BTN_VOL_UP) ? BTN_MASK_VOL_UP : 0u) |
+           (btn_pressed(BTN_VOL_DOWN) ? BTN_MASK_VOL_DOWN : 0u);
+}
+
+static bool btn_poll_any(btn_id_t *out_btn)
+{
+    static constexpr btn_id_t BTNS[] = {BTN_POWER, BTN_VOL_UP, BTN_VOL_DOWN};
+    for (size_t i = 0u; i < countof(BTNS); i++) {
+        if (btn_pressed(BTNS[i])) {
+            if (out_btn != nullptr)
+                *out_btn = BTNS[i];
+            return true;
+        }
     }
-    if (btn_pressed(BTN_VOL_UP)) {
-        mask |= BTN_MASK_VOL_UP;
-    }
-    if (btn_pressed(BTN_VOL_DOWN)) {
-        mask |= BTN_MASK_VOL_DOWN;
-    }
-    return mask;
+    return false;
 }
 
 void btn_wait_release(btn_id_t btn)
 {
-    while (btn_pressed(btn)) {
+    while (btn_pressed(btn))
         timer_delay_us(IO_BTN_POLL_US);
-    }
 }
 
-btn_id_t btn_wait_press(void)
+btn_id_t btn_wait_press()
 {
-    for (;;) {
-        if (btn_pressed(BTN_POWER)) {
-            return BTN_POWER;
-        }
-        if (btn_pressed(BTN_VOL_UP)) {
-            return BTN_VOL_UP;
-        }
-        if (btn_pressed(BTN_VOL_DOWN)) {
-            return BTN_VOL_DOWN;
-        }
+    btn_id_t b = BTN_POWER;
+    while (!btn_poll_any(&b))
         timer_delay_us(IO_BTN_POLL_US);
-    }
+    return b;
 }
 
-btn_id_t io_btn_wait_click(void)
+btn_id_t io_btn_wait_click()
 {
     btn_id_t b = btn_wait_press();
     btn_wait_release(b);
@@ -404,34 +340,18 @@ btn_id_t io_btn_wait_click(void)
 
 bool io_btn_wait_press_timeout(uint32_t timeout_ms, btn_id_t *out_btn)
 {
-    uint64_t start = timer_ticks();
-    uint64_t delta = (uint64_t)timeout_ms * 1000ull * TIMER_TICKS_PER_US;
+    auto start = timer_ticks();
+    auto delta = (uint64_t)timeout_ms * 1000ull * TIMER_TICKS_PER_US;
     while ((timer_ticks() - start) < delta) {
-        if (btn_pressed(BTN_POWER)) {
-            if (out_btn != nullptr) {
-                *out_btn = BTN_POWER;
-            }
+        if (btn_poll_any(out_btn))
             return true;
-        }
-        if (btn_pressed(BTN_VOL_UP)) {
-            if (out_btn != nullptr) {
-                *out_btn = BTN_VOL_UP;
-            }
-            return true;
-        }
-        if (btn_pressed(BTN_VOL_DOWN)) {
-            if (out_btn != nullptr) {
-                *out_btn = BTN_VOL_DOWN;
-            }
-            return true;
-        }
         timer_delay_us(IO_BTN_POLL_US);
     }
     return false;
 }
 
-bool io_fs_init(void) { return fs_init(); }
-bool io_fs_ready(void) { return fs_is_ready(); }
+bool io_fs_init() { return fs_init(); }
+bool io_fs_ready() { return fs_is_ready(); }
 bool io_fs_info(fs_info_t *out) { return fs_get_info(out); }
 bool io_fs_stat(const char *path, fs_stat_t *out) { return fs_stat(path, out); }
 bool io_fs_lstat(const char *path, fs_stat_t *out) { return fs_lstat(path, out); }
@@ -468,20 +388,17 @@ bool io_fs_list_dir(const char *path, fs_dir_cb_t cb, void *ctx)
 bool io_fs_ls(const char *path)
 {
     fs_dir_t dir;
-    if (!fs_dir_open(&dir, path)) {
+    if (!fs_dir_open(&dir, path))
         return false;
-    }
-    fs_dir_entry_t e;
+
     uint32_t count = 0u;
-    while (fs_dir_next(&dir, &e)) {
-        count++;
-        if (e.type == FS_TYPE_DIR) {
+    for (fs_dir_entry_t e; fs_dir_next(&dir, &e); count++) {
+        if (e.type == FS_TYPE_DIR)
             printf("  \x1b[1;34m%-28s\x1b[0m  <DIR>\n", e.name);
-        } else if (e.type == FS_TYPE_SYMLINK) {
+        else if (e.type == FS_TYPE_SYMLINK)
             printf("  \x1b[1;36m%-28s\x1b[0m  <LNK>  %llu B\n", e.name, (unsigned long long)e.size);
-        } else {
+        else
             printf("  %-28s         %llu B\n", e.name, (unsigned long long)e.size);
-        }
     }
     printf("  (%u entries)\n", count);
     return true;
@@ -490,24 +407,19 @@ bool io_fs_ls(const char *path)
 bool io_fs_cat(const char *path, uint32_t max_bytes)
 {
     fs_file_t f;
-    if (!fs_open(&f, path)) {
+    if (!fs_open(&f, path))
         return false;
-    }
+    defer fs_close(&f);
 
     char buf[512];
-    uint64_t rem64 =
-        (max_bytes == 0u || (uint64_t)max_bytes > f.size) ? f.size : (uint64_t)max_bytes;
+    uint64_t rem64 = (max_bytes == 0u || max_bytes > f.size) ? f.size : max_bytes;
     while (rem64 > 0ull) {
-        uint32_t chunk = (rem64 > (uint64_t)sizeof(buf)) ? (uint32_t)sizeof(buf) : (uint32_t)rem64;
-        uint32_t got = 0u;
-        if (!fs_read(&f, buf, chunk, &got) || got == 0u) {
+        uint32_t chunk = (rem64 > sizeof(buf)) ? (uint32_t)sizeof(buf) : (uint32_t)rem64, got = 0u;
+        if (!fs_read(&f, buf, chunk, &got) || got == 0u)
             break;
-        }
-        for (uint32_t i = 0u; i < got; i++) {
+        for (uint32_t i = 0u; i < got; i++)
             putc(buf[i]);
-        }
         rem64 -= got;
     }
-    fs_close(&f);
     return true;
 }
