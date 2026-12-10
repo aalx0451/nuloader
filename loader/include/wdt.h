@@ -1,3 +1,3 @@
 #pragma once
 
-[[noreturn]] void wdt_reboot(void);
+[[noreturn]] void wdt_reboot();

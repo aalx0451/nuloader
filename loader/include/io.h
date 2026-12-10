@@ -17,40 +17,40 @@ constexpr uint32_t BTN_MASK_VOL_DOWN = (1u << 2);
 constexpr uint16_t IO_BL_LEVEL_MAX = 0x07ffu;
 
 // platform
-void io_init(void);
+void io_init();
 void io_set_backlight(bool on, uint16_t level);
-bool io_backlight_on(void);
-uint16_t io_backlight_level(void);
-[[noreturn]] void io_reboot(void);
+bool io_backlight_on();
+uint16_t io_backlight_level();
+[[noreturn]] void io_reboot();
 
 // console
-void io_clear(void);
-void io_console_reset(void);
+void io_clear();
+void io_console_reset();
 void io_set_color(uint32_t fg, uint32_t bg);
 void putc(char ch);
 int puts(const char *s);
-__attribute__((format(printf, 1, 0))) int vprintf(const char *fmt, va_list ap);
-__attribute__((format(printf, 1, 2))) int printf(const char *fmt, ...);
+[[gnu::format(printf, 1, 0)]] int vprintf(const char *fmt, va_list ap);
+[[gnu::format(printf, 1, 2)]] int printf(const char *fmt, ...);
 void io_hexdump(const void *data, uint32_t len, uint64_t base_addr);
 
 // timing
-uint64_t io_ticks(void);
-uint64_t io_uptime_us(void);
-uint64_t io_uptime_ms(void);
+uint64_t io_ticks();
+uint64_t io_uptime_us();
+uint64_t io_uptime_ms();
 void io_delay_us(uint32_t us);
 void io_delay_ms(uint32_t ms);
 
 // buttons
 bool btn_pressed(btn_id_t btn);
-uint32_t btn_mask(void);
+uint32_t btn_mask();
 void btn_wait_release(btn_id_t btn);
-btn_id_t btn_wait_press(void);
-btn_id_t io_btn_wait_click(void);
+btn_id_t btn_wait_press();
+btn_id_t io_btn_wait_click();
 bool io_btn_wait_press_timeout(uint32_t timeout_ms, btn_id_t *out_btn);
 
 // filesystem
-bool io_fs_init(void);
-bool io_fs_ready(void);
+bool io_fs_init();
+bool io_fs_ready();
 bool io_fs_info(fs_info_t *out);
 bool io_fs_stat(const char *path, fs_stat_t *out);
 bool io_fs_lstat(const char *path, fs_stat_t *out);

@@ -2,7 +2,7 @@
 #include <mmio.h>
 #include <wdt.h>
 
-[[noreturn]] void wdt_reboot(void)
+[[noreturn]] void wdt_reboot()
 {
     mmio_write32(WDT_BASE + WDT_REG_CTRL, 0u);
     mmio_write32(WDT_BASE + WDT_REG_INTR, 0u);

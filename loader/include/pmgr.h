@@ -26,6 +26,6 @@ bool pmgr_clk_enable(uint32_t clk_id);
 bool pmgr_clk_ensure_enabled(uint32_t clk_id);
 bool pmgr_clk_set_div(uint32_t clk_id, uint32_t div);
 void pmgr_ps_reset(uint32_t ps_id, uint32_t pulse_us);
-uint32_t pmgr_get_pll3_freq(void);
-uint32_t pmgr_measure_cpu_mhz(void);
+uint32_t pmgr_get_pll3_freq();
+uint32_t pmgr_measure_cpu_mhz();
 void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info);

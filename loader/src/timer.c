@@ -2,7 +2,7 @@
 #include <mmio.h>
 #include <timer.h>
 
-uint64_t timer_ticks(void)
+uint64_t timer_ticks()
 {
     for (;;) {
         auto hi1 = mmio_read32(TIMER_BASE + TIMER_REG_HI);
