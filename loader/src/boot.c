@@ -459,50 +459,6 @@ static bool boot_xnu_finalize(const macho_image_t *img,
     pmgr_xnu_info_t pm = {};
     pmgr_prepare_for_xnu(&pm);
 
-    {
-        char sn[20] = {};
-        uint8_t wmac[6] = {};
-        uint8_t bmac[6] = {};
-        fs_syscfg_diag_t sd = {};
-        fs_syscfg_get_diag(&sd);
-        (void)fs_syscfg_copy('SrNm', sn, 16u);
-        (void)fs_syscfg_copy('WMac', wmac, 6u);
-        (void)fs_syscfg_copy('BMac', bmac, 6u);
-        printf("SysCfg: keys=%u SN=%s W=%02x:%02x:%02x:%02x:%02x:%02x "
-               "B=%02x:%02x:%02x:%02x:%02x:%02x\n",
-               fs_syscfg_key_count(),
-               sn[0] ? sn : "<none>",
-               (uint32_t)wmac[0],
-               (uint32_t)wmac[1],
-               (uint32_t)wmac[2],
-               (uint32_t)wmac[3],
-               (uint32_t)wmac[4],
-               (uint32_t)wmac[5],
-               (uint32_t)bmac[0],
-               (uint32_t)bmac[1],
-               (uint32_t)bmac[2],
-               (uint32_t)bmac[3],
-               (uint32_t)bmac[4],
-               (uint32_t)bmac[5]);
-        if (fs_syscfg_key_count() == 0u) {
-            printf("SysCfg diag: blks=%u pg=%u sp=%u ok=%u bl=%u er=%u bbt=0x%x "
-                   "sp=(0x%x,0x%x) u=0x%x sz=%u mag=0x%08x sblk=0x%x w0=0x%08x\n",
-                   sd.blocks_per_ce,
-                   sd.pages_per_blk,
-                   sd.ce_split,
-                   sd.cnt_ok,
-                   sd.cnt_blank,
-                   sd.cnt_err,
-                   sd.bbt_blk,
-                   sd.bbt_sp2,
-                   sd.bbt_sp3,
-                   sd.uniq_blk,
-                   sd.uniq_flash_sz,
-                   sd.uniq_magic,
-                   sd.sample_blk,
-                   sd.sample_w0);
-        }
-    }
     if (print_info) {
         printf("BootArgs @ 0x%08x, topOfKernelData=0x%08x\n", bootargs_phys, top_of_kernel_data);
         printf("Args: [%s]\n", ba->command_line);
