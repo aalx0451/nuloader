@@ -3,6 +3,7 @@
 #include <glyph.h>
 #include <hw_regs.h>
 #include <mmio.h>
+#include <string.h>
 
 constexpr uint32_t ACON_COLS = DISPLAY_WIDTH / FONT_W;
 constexpr uint32_t ACON_ROWS = DISPLAY_HEIGHT / FONT_H;
@@ -258,15 +259,7 @@ static void acon_scroll_up()
     constexpr uintptr_t row_bytes = (uintptr_t)FONT_H * DISPLAY_STRIDE;
     constexpr uintptr_t total_bytes = (uintptr_t)DISPLAY_HEIGHT * DISPLAY_STRIDE;
 
-    for (uintptr_t off = row_bytes; off < total_bytes; off += 16u) {
-        volatile uint32_t *src = (volatile uint32_t *)(VRAM_BASE + off);
-        volatile uint32_t *dst = (volatile uint32_t *)(VRAM_BASE + off - row_bytes);
-        uint32_t p0 = src[0], p1 = src[1], p2 = src[2], p3 = src[3];
-        dst[0] = p0;
-        dst[1] = p1;
-        dst[2] = p2;
-        dst[3] = p3;
-    }
+    memmove((void *)VRAM_BASE, (const void *)(VRAM_BASE + row_bytes), total_bytes - row_bytes);
     display_fill_rect(0u, DISPLAY_HEIGHT - FONT_H, DISPLAY_WIDTH, FONT_H, g_bg);
 }
 
@@ -285,29 +278,71 @@ static void acon_render_glyph(uint32_t col, uint32_t row, uint8_t ch)
     uint32_t fg = g_reverse ? g_bg : g_fg;
     uint32_t bg = g_reverse ? g_fg : g_bg;
     uintptr_t col_off = (uintptr_t)col * FONT_W * 4u;
+    uintptr_t row_base = VRAM_BASE + (uintptr_t)(row * FONT_H) * DISPLAY_STRIDE + col_off;
 
     for (uint32_t y = 0u; y < FONT_H; y++) {
         uint8_t bits = (g_underline && y == 13u) ? 0xffu : glyph[y];
-        volatile uint32_t *dst =
-            (volatile uint32_t *)(VRAM_BASE + (uintptr_t)(row * FONT_H + y) * DISPLAY_STRIDE +
-                                  col_off);
-        for (uint32_t x = 0u; x < FONT_W; x++)
-            dst[x] = (bits & (0x80u >> x)) ? fg : bg;
+        uint32_t *dst = (uint32_t *)(row_base + (uintptr_t)y * DISPLAY_STRIDE);
+        uint32_t px[8];
+        px[0] = (bits & 0x80u) ? fg : bg;
+        px[1] = (bits & 0x40u) ? fg : bg;
+        px[2] = (bits & 0x20u) ? fg : bg;
+        px[3] = (bits & 0x10u) ? fg : bg;
+        px[4] = (bits & 0x08u) ? fg : bg;
+        px[5] = (bits & 0x04u) ? fg : bg;
+        px[6] = (bits & 0x02u) ? fg : bg;
+        px[7] = (bits & 0x01u) ? fg : bg;
+        memcpy(dst, px, sizeof(px));
     }
+}
+
+static void acon_init_state(uint32_t fg, uint32_t bg)
+{
+    g_default_fg = fg;
+    g_default_bg = bg;
+    g_state = ACON_TEXT;
+    g_csi_len = 0u;
+    g_csi_in_num = g_csi_private = false;
+    g_col = g_row = 0u;
+    acon_reset_attrs();
 }
 
 void acon_init(uint32_t fg, uint32_t bg)
 {
-    g_default_fg = fg;
-    g_default_bg = bg;
-    acon_reset();
+    acon_init_state(fg, bg);
+    display_clear(g_bg);
 }
+
+void acon_init_noclear(uint32_t fg, uint32_t bg) { acon_init_state(fg, bg); }
 
 void acon_clear()
 {
     g_col = g_row = 0u;
     display_clear(g_bg);
 }
+
+void acon_clear_line(uint32_t row0)
+{
+    if (row0 >= ACON_ROWS)
+        return;
+    display_fill_rect(0u, row0 * FONT_H, DISPLAY_WIDTH, FONT_H, g_bg);
+}
+
+void acon_set_colors(uint32_t fg, uint32_t bg)
+{
+    g_fg_idx = -1;
+    g_bold = g_underline = g_reverse = false;
+    g_fg = fg;
+    g_bg = bg;
+}
+
+void acon_set_cursor(uint32_t row0, uint32_t col0)
+{
+    g_row = min(row0, ACON_ROWS - 1u);
+    g_col = min(col0, ACON_COLS - 1u);
+}
+
+void acon_flush() { acon_flush_vram(); }
 
 void acon_reset()
 {
@@ -318,7 +353,7 @@ void acon_reset()
     acon_clear();
 }
 
-void acon_putc(char ch)
+void acon_putc_raw(char ch)
 {
     uint8_t c = (uint8_t)ch;
 
@@ -372,13 +407,11 @@ void acon_putc(char ch)
         break;
     case '\t':
         for (uint32_t next = (g_col + 4u) & ~3u; g_col < next;)
-            acon_putc(' ');
+            acon_putc_raw(' ');
         break;
     case '\b':
-        if (g_col > 0u) {
+        if (g_col > 0u)
             acon_render_glyph(--g_col, g_row, ' ');
-            acon_flush_vram();
-        }
         break;
     default:
         if (c < 0x20u || c == 0x7fu)
@@ -386,9 +419,14 @@ void acon_putc(char ch)
         if (g_col >= ACON_COLS)
             acon_newline();
         acon_render_glyph(g_col++, g_row, c);
-        acon_flush_vram();
         break;
     }
+}
+
+void acon_putc(char ch)
+{
+    acon_putc_raw(ch);
+    acon_flush_vram();
 }
 
 void acon_puts(const char *s)
@@ -396,5 +434,6 @@ void acon_puts(const char *s)
     if (s == nullptr)
         return;
     while (*s != '\0')
-        acon_putc(*s++);
+        acon_putc_raw(*s++);
+    acon_flush_vram();
 }

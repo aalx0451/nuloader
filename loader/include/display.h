@@ -12,6 +12,7 @@ typedef struct {
 } display_panel_info_t;
 
 void display_init();
+void display_init_with_work(void (*idle_work)());
 void display_quiesce();
 void display_clear(uint32_t argb);
 void display_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t argb);

@@ -20,7 +20,7 @@ static uint16_t g_bl_level;
 
 static int out_char(char ch)
 {
-    acon_putc(ch);
+    acon_putc_raw(ch);
     return 1;
 }
 
@@ -81,7 +81,7 @@ static int out_uint(uint64_t val,
     return written;
 }
 
-void io_init()
+void io_init_with_work(void (*idle_work)())
 {
     g_boot_ticks = timer_ticks();
 
@@ -92,9 +92,11 @@ void io_init()
     i2c0_init();
     io_set_backlight(false, 0u);
 
-    display_init();
-    acon_init(0xffe5'e5e5u, 0xff00'0000u);
+    display_init_with_work(idle_work);
+    acon_init_noclear(0xffe5'e5e5u, 0xff00'0000u);
 }
+
+void io_init() { io_init_with_work(nullptr); }
 
 void io_set_backlight(bool on, uint16_t level)
 {
@@ -116,25 +118,21 @@ uint16_t io_backlight_level() { return g_bl_level; }
 }
 
 void io_clear() { acon_clear(); }
+void io_clear_line(uint32_t row0) { acon_clear_line(row0); }
 void io_console_reset() { acon_reset(); }
 
-void io_set_color(uint32_t fg, uint32_t bg)
-{
-    printf("\x1b[38;2;%u;%u;%u;48;2;%u;%u;%um",
-           (fg >> 16) & 0xffu,
-           (fg >> 8) & 0xffu,
-           fg & 0xffu,
-           (bg >> 16) & 0xffu,
-           (bg >> 8) & 0xffu,
-           bg & 0xffu);
-}
+void io_set_color(uint32_t fg, uint32_t bg) { acon_set_colors(fg, bg); }
+void io_set_cursor(uint32_t row0, uint32_t col0) { acon_set_cursor(row0, col0); }
+void io_flush() { acon_flush(); }
 
+void putc_raw(char ch) { acon_putc_raw(ch); }
 void putc(char ch) { acon_putc(ch); }
 
 int puts(const char *s)
 {
-    int n = out_str(s, 0u, false);
-    return n + out_char('\n');
+    int n = out_str(s, 0u, false) + out_char('\n');
+    acon_flush();
+    return n;
 }
 
 [[gnu::format(printf, 1, 0)]] int vprintf(const char *fmt, va_list ap)
@@ -233,6 +231,7 @@ int puts(const char *s)
             break;
         }
     }
+    acon_flush();
     return written;
 }
 

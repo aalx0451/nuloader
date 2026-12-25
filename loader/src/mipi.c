@@ -120,7 +120,7 @@ bool mipi_dsim_read_long(uint8_t type, uint8_t d0, uint8_t d1, uint8_t *buf, uin
         return false;
 
     bool got_rx = false;
-    for (uint32_t tries = 0u; tries < 5u; tries++) {
+    for (auto t = timer_timeout_start_us(250'000u); !timer_timeout_expired(t);) {
         uint32_t st = mipi_rd(MIPI_REG_INTSRC);
         if ((st & 0x0021'0000u) != 0u)
             return false;
@@ -128,7 +128,6 @@ bool mipi_dsim_read_long(uint8_t type, uint8_t d0, uint8_t d1, uint8_t *buf, uin
             got_rx = true;
             break;
         }
-        timer_delay_us(50'000u);
     }
     if (!got_rx || !mipi_wait(MIPI_REG_FIFO_44, 0x0100'0000u, 0u))
         return false;

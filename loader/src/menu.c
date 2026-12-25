@@ -25,12 +25,12 @@ constexpr uint32_t POWER_EDIT_MS = 600u;
 constexpr uint32_t REPEAT_DELAY_MS = 350u;
 constexpr uint32_t REPEAT_RATE_MS = 90u;
 
-static void menu_move(uint32_t row0, uint32_t col0) { printf("\x1b[%u;%uH", row0 + 1u, col0 + 1u); }
+static void menu_move(uint32_t row0, uint32_t col0) { io_set_cursor(row0, col0); }
 
 static void menu_clear_line(uint32_t row0)
 {
     io_set_color(MENU_SCREEN_FG, MENU_SCREEN_BG);
-    printf("\x1b[%u;1H\x1b[2K", row0 + 1u);
+    io_clear_line(row0);
 }
 
 static void menu_print_centered(uint32_t row0, const char *s, uint32_t fg, uint32_t bg)
@@ -42,7 +42,8 @@ static void menu_print_centered(uint32_t row0, const char *s, uint32_t fg, uint3
     menu_move(row0, (MENU_COLS - len) / 2u);
     io_set_color(fg, bg);
     for (uint32_t i = 0u; i < len; i++)
-        putc(s[i]);
+        putc_raw(s[i]);
+    io_flush();
 }
 
 static bool menu_entry_editable(const boot_entry_t *e)
@@ -65,12 +66,13 @@ static void menu_draw_entry(uint32_t base_row,
     if (tlen > inner)
         tlen = inner;
 
-    putc(' ');
-    putc(' ');
+    putc_raw(' ');
+    putc_raw(' ');
     for (uint32_t i = 0u; i < tlen; i++)
-        putc(e->title[i]);
+        putc_raw(e->title[i]);
     for (uint32_t i = tlen; i < inner + 2u; i++)
-        putc(' ');
+        putc_raw(' ');
+    io_flush();
 }
 
 static void menu_draw_status(uint32_t row0, bool autoboot, uint32_t rem_sec, const boot_entry_t *e)
@@ -289,13 +291,17 @@ uint32_t menu_run(const loader_cfg_t *cfg,
 
     uint32_t rem_sec = cfg->timeout_sec;
     uint64_t deadline_ms = io_uptime_ms() + (uint64_t)cfg->timeout_sec * 1000ull;
-    bool full_redraw = true, prev_up = btn_pressed(BTN_VOL_UP), prev_dn = btn_pressed(BTN_VOL_DOWN);
+    bool full_redraw = true, skip_first_clear = allow_autoboot;
+    bool prev_up = btn_pressed(BTN_VOL_UP), prev_dn = btn_pressed(BTN_VOL_DOWN);
 
     for (;;) {
         if (full_redraw) {
             full_redraw = false;
             io_set_color(MENU_SCREEN_FG, MENU_SCREEN_BG);
-            io_clear();
+            if (skip_first_clear)
+                skip_first_clear = false;
+            else
+                io_clear();
             menu_print_centered(top_row, "nuloader", MENU_SCREEN_FG, MENU_SCREEN_BG);
             for (uint32_t i = 0u; i < count; i++)
                 menu_draw_entry(list_row, box_col, box_w, i, &entries[i], i == selected);

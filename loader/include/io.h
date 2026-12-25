@@ -18,6 +18,7 @@ constexpr uint16_t IO_BL_LEVEL_MAX = 0x07ffu;
 
 // platform
 void io_init();
+void io_init_with_work(void (*idle_work)());
 void io_set_backlight(bool on, uint16_t level);
 bool io_backlight_on();
 uint16_t io_backlight_level();
@@ -25,8 +26,12 @@ uint16_t io_backlight_level();
 
 // console
 void io_clear();
+void io_clear_line(uint32_t row0);
 void io_console_reset();
 void io_set_color(uint32_t fg, uint32_t bg);
+void io_set_cursor(uint32_t row0, uint32_t col0);
+void io_flush();
+void putc_raw(char ch);
 void putc(char ch);
 int puts(const char *s);
 [[gnu::format(printf, 1, 0)]] int vprintf(const char *fmt, va_list ap);

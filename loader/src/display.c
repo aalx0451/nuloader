@@ -166,7 +166,41 @@ static void pinot_read_panel_id()
     memcpy(g_panel_info.raw_panel_id, raw, sizeof(raw));
 }
 
-static void pinot_init()
+static void vram_fill32(uint32_t *dst, uint32_t count, uint32_t val)
+{
+    uintptr_t p = (uintptr_t)dst;
+    uint32_t rem = count;
+    while (rem > 0u && (p & 31u) != 0u) {
+        *(uint32_t *)p = val;
+        p += 4u;
+        rem--;
+    }
+    if (rem >= 8u) {
+        uint32_t blocks = rem >> 3;
+        rem &= 7u;
+        __asm__ volatile("mov r2, %2\n"
+                         "mov r3, %2\n"
+                         "mov r4, %2\n"
+                         "mov r5, %2\n"
+                         "mov r6, %2\n"
+                         "mov r7, %2\n"
+                         "mov r8, %2\n"
+                         "mov r9, %2\n"
+                         "1:\n"
+                         "stmia %0!, {r2, r3, r4, r5, r6, r7, r8, r9}\n"
+                         "subs %1, %1, #1\n"
+                         "bne 1b\n"
+                         : "+r"(p), "+r"(blocks)
+                         : "r"(val)
+                         : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "cc", "memory");
+    }
+    while (rem-- > 0u) {
+        *(uint32_t *)p = val;
+        p += 4u;
+    }
+}
+
+static void pinot_init(void (*idle_work)())
 {
     gpio_write(GPIO_PIN_LCD_RESET, false);
     gpio_write(GPIO_PIN_LCD_LDO, true);
@@ -188,7 +222,11 @@ static void pinot_init()
     pinot_read_panel_id();
 
     rgbout_enable(true);
-    timer_delay_us(100'000u);
+    uint64_t t_rgb = timer_ticks();
+    if (idle_work != nullptr)
+        idle_work();
+    while ((timer_ticks() - t_rgb) < (100'000ull * TIMER_TICKS_PER_US))
+        __asm__ volatile("nop");
 
     mipi_dsim_send_short(0x05u, 0x29u, 0x00u);
     mipi_dsim_set_video(true);
@@ -209,11 +247,19 @@ void display_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t 
         return;
     uint32_t x_end = (w > DISPLAY_WIDTH - x) ? DISPLAY_WIDTH : (x + w);
     uint32_t y_end = (h > DISPLAY_HEIGHT - y) ? DISPLAY_HEIGHT : (y + h);
+    uint32_t rect_w = x_end - x;
+    uint32_t rect_h = y_end - y;
+    if (rect_w == 0u || rect_h == 0u)
+        return;
 
-    for (uint32_t py = y; py < y_end; py++) {
-        volatile uint32_t *dst = (volatile uint32_t *)(VRAM_BASE + (uintptr_t)py * DISPLAY_STRIDE);
-        for (uint32_t px = x; px < x_end; px++)
-            dst[px] = argb;
+    if (x == 0u && rect_w == DISPLAY_WIDTH) {
+        vram_fill32(
+            (uint32_t *)(VRAM_BASE + (uintptr_t)y * DISPLAY_STRIDE), rect_h * DISPLAY_WIDTH, argb);
+    } else {
+        for (uint32_t py = y; py < y_end; py++) {
+            uint32_t *dst = (uint32_t *)(VRAM_BASE + (uintptr_t)py * DISPLAY_STRIDE) + x;
+            vram_fill32(dst, rect_w, argb);
+        }
     }
     vram_flush();
 }
@@ -240,16 +286,29 @@ void display_draw_splash(const char *text, uint32_t fg, uint32_t bg)
     uint32_t start_x = (DISPLAY_WIDTH - len * GLYPH_W) / 2u;
     uint32_t start_y = (DISPLAY_HEIGHT - GLYPH_H) / 2u;
 
+    static constexpr uint8_t X_MASK[GLYPH_W] = {
+        0x80u, 0x80u, 0x80u, 0x40u, 0x40u, 0x20u, 0x20u, 0x20u, 0x10u, 0x10u,
+        0x08u, 0x08u, 0x08u, 0x04u, 0x04u, 0x02u, 0x02u, 0x02u, 0x01u, 0x01u,
+    };
+
     for (uint32_t i = 0u; i < len; i++) {
         const uint8_t *glyph = font_glyph((uint8_t)text[i]);
         uint32_t gx = start_x + i * GLYPH_W;
+        uint32_t src_y = 0u, y_acc = 0u;
         for (uint32_t dy = 0u; dy < GLYPH_H; dy++) {
-            uint8_t bits = glyph[(dy * 2u) / 5u];
-            volatile uint32_t *dst =
-                (volatile uint32_t *)(VRAM_BASE + (uintptr_t)(start_y + dy) * DISPLAY_STRIDE);
-            for (uint32_t dx = 0u; dx < GLYPH_W; dx++)
-                if (bits & (0x80u >> ((dx * 2u) / 5u)))
-                    dst[gx + dx] = fg;
+            uint8_t bits = glyph[src_y];
+            uint32_t *dst =
+                (uint32_t *)(VRAM_BASE + (uintptr_t)(start_y + dy) * DISPLAY_STRIDE) + gx;
+            if (bits != 0u) {
+                for (uint32_t dx = 0u; dx < GLYPH_W; dx++)
+                    if (bits & X_MASK[dx])
+                        dst[dx] = fg;
+            }
+            y_acc += 2u;
+            if (y_acc >= 5u) {
+                y_acc -= 5u;
+                src_y++;
+            }
         }
     }
     vram_flush();
@@ -269,7 +328,7 @@ void display_quiesce()
     display_hw_off();
 }
 
-void display_init()
+void display_init_with_work(void (*idle_work)())
 {
     g_panel_info = (display_panel_info_t){};
 
@@ -296,9 +355,11 @@ void display_init()
     displaypipe_init_hw();
     displaypipe_set_ui_layer();
     display_configure_pixel_clocks();
-    pinot_init();
+    pinot_init(idle_work);
     rgbout_load_gamma_lut();
 }
+
+void display_init() { display_init_with_work(nullptr); }
 
 bool display_get_panel_info(display_panel_info_t *out)
 {
