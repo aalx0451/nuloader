@@ -56,9 +56,9 @@ mk
 sudo dpkg -i nuloader_*.deb
 ```
 
-Alternatively, run `mk` and `mk install` directly in `nuxec/` and `loader/` (the loader requires `clang`, `ld-new`, and `llvm-objcopy`).
+Alternatively, run `mk` and `mk install` directly in `nuxec/` and `loader/` (the loader requires `clang`, `ld.lld` or `ld-new`, and `llvm-objcopy`).
 
-[nuloader can be built only on-device](https://github.com/aalx0451/nix-llvm-ios6).
+The loader builds on generic Linux as well as [on-device](https://github.com/aalx0451/nix-llvm-ios6).
 
 ## Licence
 
