@@ -40,7 +40,7 @@ constexpr uint32_t MAX_VBS = 4096u;
 constexpr uint32_t MAX_INDEX_PAGES = 4096u;
 constexpr uint32_t YAFTL_OV_CAP = 131072u;
 constexpr uint32_t IDX_CACHE_SLOTS = 4u;
-constexpr uint32_t LPN_CACHE_SLOTS = 8u;
+constexpr uint32_t LPN_CACHE_SLOTS = 16u;
 constexpr uint32_t LWVM_MAX_CHUNKS = 1024u;
 constexpr uint32_t HFS_MAX_EXTENTS = 8u;
 constexpr uint32_t HFS_SYMLINK_MAX_DEPTH = 8u;
@@ -159,7 +159,7 @@ typedef struct {
     uint32_t file_blk;
 } hfs_ext_key_t;
 
-static uint32_t g_dma_raw[(sizeof(dma_arena_t) + 64u) / 4u];
+[[gnu::section(".noinit")]] static uint32_t g_dma_raw[(sizeof(dma_arena_t) + 64u) / 4u];
 static dma_arena_t *g_dma;
 static const page_buf_t g_zero_page = {};
 
@@ -172,18 +172,18 @@ static uint32_t g_lpn_cache_lpn[LPN_CACHE_SLOTS];
 static uint32_t g_lpn_cache_lru[LPN_CACHE_SLOTS];
 static uint32_t g_lpn_lru_clock;
 
-static uint8_t g_aes_sbox[256];
-static uint8_t g_aes_inv_sbox[256];
-static uint32_t g_aes_td0[256];
-static uint32_t g_aes_drk_whiten[44];
-static uint32_t g_aes_drk_default[44];
+[[gnu::section(".noinit")]] static uint8_t g_aes_sbox[256];
+[[gnu::section(".noinit")]] static uint8_t g_aes_inv_sbox[256];
+[[gnu::section(".noinit")]] static uint32_t g_aes_td0[256];
+[[gnu::section(".noinit")]] static uint32_t g_aes_drk_whiten[44];
+[[gnu::section(".noinit")]] static uint32_t g_aes_drk_default[44];
 static int32_t g_data_aes_mode = -1;
 
-static uint32_t g_whiten_tbl[256];
+[[gnu::section(".noinit")]] static uint32_t g_whiten_tbl[256];
 static bool g_ce_split_mode;
 static uint32_t g_nand_readid;
 
-static uint8_t g_ptab[NAND_BOOTPAGE_BYTES];
+[[gnu::section(".noinit")]] static uint8_t g_ptab[NAND_BOOTPAGE_BYTES];
 static uint32_t g_fsys_blk_off;
 static uint32_t g_fsys_blk_depth;
 static uint32_t g_fsys_width = NAND_NUM_CES;
@@ -191,44 +191,48 @@ static uint16_t g_ptab_spare_cnt;
 static uint16_t g_ptab_subst_cnt;
 static bool g_has_cemetery;
 
-static uint8_t g_vfl_cxt[NAND_NUM_CES][2048];
+[[gnu::section(".noinit")]] static uint8_t g_vfl_cxt[NAND_NUM_CES][2048];
+[[gnu::section(".noinit")]] static uint16_t g_vfl_remap[NAND_NUM_CES][NAND_BLOCKS_PER_CE];
 static uint32_t g_vfl_data_vbs;
 static uint32_t g_vfl_good_blks_per_plane;
 
 static uint32_t g_yaftl_max_lpn;
 static uint32_t g_yaftl_found_idx_pages;
 static uint32_t g_yaftl_open_vbs;
-static uint32_t g_toc_vpn[MAX_INDEX_PAGES];
-static uint32_t g_toc_age[MAX_INDEX_PAGES];
-static uint16_t g_data_vb_list[MAX_VBS];
-static uint32_t g_ov_lpn[YAFTL_OV_CAP];
-static uint32_t g_ov_vpn[YAFTL_OV_CAP];
-static uint32_t g_ov_age[YAFTL_OV_CAP];
+[[gnu::section(".noinit")]] static uint32_t g_toc_vpn[MAX_INDEX_PAGES];
+[[gnu::section(".noinit")]] static uint32_t g_toc_age[MAX_INDEX_PAGES];
+[[gnu::section(".noinit")]] static uint16_t g_data_vb_list[MAX_VBS];
+[[gnu::section(".noinit")]] static uint32_t g_ov_lpn[YAFTL_OV_CAP];
+[[gnu::section(".noinit")]] static uint32_t g_ov_vpn[YAFTL_OV_CAP];
+[[gnu::section(".noinit")]] static uint32_t g_ov_age[YAFTL_OV_CAP];
 static uint32_t g_ov_cnt;
 
 static uint64_t g_lwvm_part_size;
 static uint32_t g_lwvm_chunk_bits = 26u;
-static uint16_t g_lwvm_part_chunks[LWVM_MAX_CHUNKS];
+[[gnu::section(".noinit")]] static uint16_t g_lwvm_part_chunks[LWVM_MAX_CHUNKS];
 static uint32_t g_lwvm_num_part_chunks;
 
-static jnl_blk_t g_jnl_blks[JNL_MAX_BLKS];
-static uint8_t g_jnl_pool[JNL_POOL_SIZE];
+[[gnu::section(".noinit")]] static jnl_blk_t g_jnl_blks[JNL_MAX_BLKS];
+[[gnu::section(".noinit")]] static uint8_t g_jnl_pool[JNL_POOL_SIZE];
 static uint32_t g_jnl_blk_cnt;
 static uint32_t g_jnl_pool_used;
-static uint8_t g_jnl_blhdr_buf[JNL_BLHDR_CAP];
-static uint8_t g_jnl_tmp_blk[JNL_TMP_CAP];
+static uint64_t g_jnl_min_off;
+static uint64_t g_jnl_max_end;
+[[gnu::section(".noinit")]] static uint8_t g_jnl_blhdr_buf[JNL_BLHDR_CAP];
+[[gnu::section(".noinit")]] static uint8_t g_jnl_tmp_blk[JNL_TMP_CAP];
 
 static uint32_t g_hfs_block_size = 8192u;
 static uint8_t g_hfs_key_cmp = 0xcfu;
-static hfs_btree_t g_hfs_ext;
-static hfs_btree_t g_hfs_cat;
+[[gnu::section(".noinit")]] static hfs_btree_t g_hfs_ext;
+[[gnu::section(".noinit")]] static hfs_btree_t g_hfs_cat;
 static char g_hfs_vol_name[64];
-static char g_path_work[512];
+[[gnu::section(".noinit")]] static char g_path_work[512];
 static bool g_fs_ready;
 
-static uint8_t g_syscfg_buf[SYSCFG_MAX_SIZE];
+[[gnu::section(".noinit")]] static uint8_t g_syscfg_buf[SYSCFG_MAX_SIZE];
 static uint32_t g_syscfg_len;
 static uint32_t g_syscfg_keys;
+static bool g_syscfg_loaded;
 static fs_syscfg_diag_t g_syscfg_diag;
 
 static inline uint16_t le16(const void *p)
@@ -375,25 +379,96 @@ static void aes_init()
     aes_expand_dec_key(NAND_DEFAULT_KEY, g_aes_drk_default);
 }
 
-static void aes128_dec_block_words(const uint32_t in[4], uint32_t out[4], const uint32_t drk[44])
+#define AES_DEC_ROUND(o0, o1, o2, o3, i0, i1, i2, i3, rk)                                          \
+    do {                                                                                           \
+        o0 = td0[i0 & 0xffu] ^ rotl32(td0[(i3 >> 8) & 0xffu], 8u) ^                                \
+             rotl32(td0[(i2 >> 16) & 0xffu], 16u) ^ rotl32(td0[i1 >> 24], 24u) ^ (rk)[0];          \
+        o1 = td0[i1 & 0xffu] ^ rotl32(td0[(i0 >> 8) & 0xffu], 8u) ^                                \
+             rotl32(td0[(i3 >> 16) & 0xffu], 16u) ^ rotl32(td0[i2 >> 24], 24u) ^ (rk)[1];          \
+        o2 = td0[i2 & 0xffu] ^ rotl32(td0[(i1 >> 8) & 0xffu], 8u) ^                                \
+             rotl32(td0[(i0 >> 16) & 0xffu], 16u) ^ rotl32(td0[i3 >> 24], 24u) ^ (rk)[2];          \
+        o3 = td0[i3 & 0xffu] ^ rotl32(td0[(i2 >> 8) & 0xffu], 8u) ^                                \
+             rotl32(td0[(i1 >> 16) & 0xffu], 16u) ^ rotl32(td0[i0 >> 24], 24u) ^ (rk)[3];          \
+    } while (0)
+
+[[gnu::always_inline]] static inline void aes128_dec_block_words(uint32_t c0,
+                                                                 uint32_t c1,
+                                                                 uint32_t c2,
+                                                                 uint32_t c3,
+                                                                 uint32_t *o0,
+                                                                 uint32_t *o1,
+                                                                 uint32_t *o2,
+                                                                 uint32_t *o3,
+                                                                 const uint32_t drk[44])
 {
-    uint32_t s[4] = {in[0] ^ drk[40], in[1] ^ drk[41], in[2] ^ drk[42], in[3] ^ drk[43]};
-    for (uint32_t r = 9u; r >= 1u; r--) {
-        uint32_t t[4];
-        for (uint32_t i = 0u; i < 4u; i++) {
-            t[i] = g_aes_td0[s[i] & 0xffu] ^
-                   rotl32(g_aes_td0[(s[(i + 3u) & 3u] >> 8) & 0xffu], 8u) ^
-                   rotl32(g_aes_td0[(s[(i + 2u) & 3u] >> 16) & 0xffu], 16u) ^
-                   rotl32(g_aes_td0[s[(i + 1u) & 3u] >> 24], 24u) ^ drk[r * 4u + i];
+    const uint32_t *td0 = g_aes_td0;
+    const uint8_t *isbox = g_aes_inv_sbox;
+
+    uint32_t s0 = c0 ^ drk[40], s1 = c1 ^ drk[41], s2 = c2 ^ drk[42], s3 = c3 ^ drk[43];
+    uint32_t t0, t1, t2, t3;
+
+    AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, drk + 36);
+    AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, drk + 32);
+    AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, drk + 28);
+    AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, drk + 24);
+    AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, drk + 20);
+    AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, drk + 16);
+    AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, drk + 12);
+    AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, drk + 8);
+    AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, drk + 4);
+
+    *o0 = ((uint32_t)isbox[t0 & 0xffu] | ((uint32_t)isbox[(t3 >> 8) & 0xffu] << 8) |
+           ((uint32_t)isbox[(t2 >> 16) & 0xffu] << 16) | ((uint32_t)isbox[t1 >> 24] << 24)) ^
+          drk[0];
+    *o1 = ((uint32_t)isbox[t1 & 0xffu] | ((uint32_t)isbox[(t0 >> 8) & 0xffu] << 8) |
+           ((uint32_t)isbox[(t3 >> 16) & 0xffu] << 16) | ((uint32_t)isbox[t2 >> 24] << 24)) ^
+          drk[1];
+    *o2 = ((uint32_t)isbox[t2 & 0xffu] | ((uint32_t)isbox[(t1 >> 8) & 0xffu] << 8) |
+           ((uint32_t)isbox[(t0 >> 16) & 0xffu] << 16) | ((uint32_t)isbox[t3 >> 24] << 24)) ^
+          drk[2];
+    *o3 = ((uint32_t)isbox[t3 & 0xffu] | ((uint32_t)isbox[(t2 >> 8) & 0xffu] << 8) |
+           ((uint32_t)isbox[(t1 >> 16) & 0xffu] << 16) | ((uint32_t)isbox[t0 >> 24] << 24)) ^
+          drk[3];
+}
+
+#undef AES_DEC_ROUND
+
+[[gnu::noinline]] static void decrypt_data_words_with_key(uint32_t *words,
+                                                          uint32_t num_words,
+                                                          uint32_t iv_seed,
+                                                          bool cbc,
+                                                          const uint32_t drk[44])
+{
+    if (!cbc) {
+        for (uint32_t i = 0u; i < num_words; i += 4u) {
+            uint32_t o0, o1, o2, o3;
+            aes128_dec_block_words(
+                words[i], words[i + 1u], words[i + 2u], words[i + 3u], &o0, &o1, &o2, &o3, drk);
+            words[i] = o0;
+            words[i + 1u] = o1;
+            words[i + 2u] = o2;
+            words[i + 3u] = o3;
         }
-        memcpy(s, t, sizeof(s));
+        return;
     }
-    for (uint32_t i = 0u; i < 4u; i++) {
-        out[i] = ((uint32_t)g_aes_inv_sbox[s[i] & 0xffu] |
-                  ((uint32_t)g_aes_inv_sbox[(s[(i + 3u) & 3u] >> 8) & 0xffu] << 8) |
-                  ((uint32_t)g_aes_inv_sbox[(s[(i + 2u) & 3u] >> 16) & 0xffu] << 16) |
-                  ((uint32_t)g_aes_inv_sbox[s[(i + 1u) & 3u] >> 24] << 24)) ^
-                 drk[i];
+
+    uint32_t p0 = (iv_seed & 1u) ? ((iv_seed >> 1) ^ 0x8000'0061u) : (iv_seed >> 1);
+    uint32_t p1 = (p0 & 1u) ? ((p0 >> 1) ^ 0x8000'0061u) : (p0 >> 1);
+    uint32_t p2 = (p1 & 1u) ? ((p1 >> 1) ^ 0x8000'0061u) : (p1 >> 1);
+    uint32_t p3 = (p2 & 1u) ? ((p2 >> 1) ^ 0x8000'0061u) : (p2 >> 1);
+
+    for (uint32_t i = 0u; i < num_words; i += 4u) {
+        uint32_t c0 = words[i], c1 = words[i + 1u], c2 = words[i + 2u], c3 = words[i + 3u];
+        uint32_t o0, o1, o2, o3;
+        aes128_dec_block_words(c0, c1, c2, c3, &o0, &o1, &o2, &o3, drk);
+        words[i] = o0 ^ p0;
+        words[i + 1u] = o1 ^ p1;
+        words[i + 2u] = o2 ^ p2;
+        words[i + 3u] = o3 ^ p3;
+        p0 = c0;
+        p1 = c1;
+        p2 = c2;
+        p3 = c3;
     }
 }
 
@@ -407,24 +482,7 @@ static void decrypt_data_words(uint32_t *words,
         return;
     const uint32_t *drk = (mode >= DATA_AES_WHT_CBC_LBA) ? g_aes_drk_whiten : g_aes_drk_default;
     uint32_t sub = (uint32_t)mode % 3u;
-    uint32_t prev[4] = {};
-    if (sub != 2u) {
-        uint32_t seed = (sub == 0u) ? lpn : nand_page;
-        for (uint32_t i = 0u; i < 4u; i++) {
-            seed = (seed & 1u) ? ((seed >> 1) ^ 0x8000'0061u) : (seed >> 1);
-            prev[i] = seed;
-        }
-    }
-    for (uint32_t i = 0u; i < num_words; i += 4u) {
-        uint32_t cur[4] = {words[i], words[i + 1u], words[i + 2u], words[i + 3u]};
-        aes128_dec_block_words(cur, words + i, drk);
-        if (sub != 2u) {
-            for (uint32_t j = 0u; j < 4u; j++) {
-                words[i + j] ^= prev[j];
-                prev[j] = cur[j];
-            }
-        }
-    }
+    decrypt_data_words_with_key(words, num_words, (sub == 0u) ? lpn : nand_page, sub != 2u, drk);
 }
 
 // fmi, cdma
@@ -438,34 +496,45 @@ static void fmi_ce_map(uint32_t ce, uint32_t *out_bus, uint32_t *out_pin)
 
 static void whiten_meta_init()
 {
+    // Closed-form composition of 763 steps of s = s * 1664525u + 1013904223u mod 2^32.
+    constexpr uint32_t WHITEN_A = 0xf80a'47f5u;
+    constexpr uint32_t WHITEN_C = 0x72bc'ee21u;
     uint32_t s = 0x50f4'546au;
     for (uint32_t i = 0u; i < countof(g_whiten_tbl); i++) {
-        for (uint32_t j = 0u; j < 763u; j++)
-            s = s * 1664525u + 1013904223u;
+        s = s * WHITEN_A + WHITEN_C;
         g_whiten_tbl[i] = s;
     }
 }
 
-static void cdma_start_rx(uintptr_t fmi, uint32_t bus, bool is_data, void *buf, uint32_t len)
+static void cdma_prep_rx(uint32_t bus, bool is_data, void *buf, uint32_t len)
 {
     uint32_t req_id = bus * 2u + (is_data ? 0u : 1u);
     uint32_t dma_ch = 5u + req_id;
     uintptr_t ch_base = CDMA_BASE + (uintptr_t)dma_ch * CDMA_CH_STRIDE;
     cdma_desc_t *ring = g_dma->cdma_rings[is_data ? 0u : 1u];
 
-    mmu_dcache_clean_invalidate_range(buf, (len + 63u) & ~63u);
+    mmu_dcache_invalidate_range(buf, (len + 63u) & ~63u);
 
-    memset_explicit(ring, 0, (uint32_t)sizeof(g_dma->cdma_rings[0]));
     ring[0].next_phys = (uint32_t)(uintptr_t)&ring[1];
     ring[0].ctrl = 0x0200'0103u;
     ring[0].buf_phys = (uint32_t)(uintptr_t)buf;
     ring[0].len = len;
+    ring[1].next_phys = 0u;
+    ring[1].ctrl = 0u;
+    ring[1].buf_phys = 0u;
+    ring[1].len = 0u;
     mmu_dcache_clean_range(ring, (uint32_t)sizeof(g_dma->cdma_rings[0]));
-    __asm__ volatile("dsb sy" ::: "memory");
 
     mmio_write32(CDMA_BASE + CDMA_REG_CLK_EN, 1u << dma_ch);
     mmio_write32(ch_base + CDMA_CH_CSR, 2u);
-    timer_delay_us(1u);
+}
+
+static void cdma_kick_rx(uintptr_t fmi, uint32_t bus, bool is_data, uint32_t len)
+{
+    uint32_t req_id = bus * 2u + (is_data ? 0u : 1u);
+    uint32_t dma_ch = 5u + req_id;
+    uintptr_t ch_base = CDMA_BASE + (uintptr_t)dma_ch * CDMA_CH_STRIDE;
+    cdma_desc_t *ring = g_dma->cdma_rings[is_data ? 0u : 1u];
 
     mmio_write32(ch_base + CDMA_CH_CFG, ((req_id & 0x3fu) << 16) | (is_data ? 0x38u : 0x00u));
     mmio_write32(ch_base + CDMA_CH_FIFO,
@@ -664,8 +733,13 @@ static uint32_t fmi_read_sectors_raw(uint32_t ce,
     mmio_write32(ecc + ECC_REG_CON1, NAND_ECC_CON1_NORMAL);
     mmio_write32(fmi + FMI_REG_CONTROL, 3u);
 
-    cdma_start_rx(fmi, bus, true, data_out, sectors * 1024u);
-    cdma_start_rx(fmi, bus, false, meta_out, NAND_VALID_META_BYTES);
+    uint32_t data_bytes = sectors * 1024u;
+    cdma_prep_rx(bus, true, data_out, data_bytes);
+    cdma_prep_rx(bus, false, meta_out, NAND_VALID_META_BYTES);
+    __asm__ volatile("dsb sy" ::: "memory");
+    timer_delay_us(1u);
+    cdma_kick_rx(fmi, bus, true, data_bytes);
+    cdma_kick_rx(fmi, bus, false, NAND_VALID_META_BYTES);
 
     uint32_t dma_d = 5u + bus * 2u, dma_m = dma_d + 1u;
     bool ok_d = cdma_wait(dma_d), ok_m = cdma_wait(dma_m);
@@ -839,13 +913,18 @@ static bool vfl_cxt_valid(const uint32_t *words)
     return sum == words[0x1feu] && xsum == words[0x1ffu];
 }
 
-static uint32_t vfl_read_cxt(uint32_t ce, uint32_t blk, uint32_t pg)
+static uint32_t vfl_read_cxt(uint32_t ce, uint32_t blk, uint32_t pg, bool require_cxt_meta)
 {
     uint32_t pce = 0u, pblk = 0u;
     fpart_map_phys_block(ce, blk, &pce, &pblk);
-    uint32_t st = fmi_read_sectors_whiten(
-        pce, pblk * NAND_PAGES_PER_BLOCK + pg, 2u, &g_dma->scratch[0], g_dma->meta);
-    return (st == FMI_READ_OK && !vfl_cxt_valid(g_dma->scratch[0].w)) ? FMI_READ_ERR : st;
+    uint32_t nand_page = pblk * NAND_PAGES_PER_BLOCK + pg;
+    uint32_t st = fmi_read_sectors_raw(pce, nand_page, 2u, g_dma->scratch[0].b, g_dma->meta);
+    if (st != FMI_READ_OK)
+        return st;
+    if (require_cxt_meta && (g_dma->meta[8] != 0x00u || g_dma->meta[9] != 0x80u))
+        return FMI_READ_ERR;
+    decrypt_data_words(g_dma->scratch[0].w, (2u * 1024u) / 4u, nand_page, 0u, DATA_AES_WHT_CBC_PPN);
+    return !vfl_cxt_valid(g_dma->scratch[0].w) ? FMI_READ_ERR : FMI_READ_OK;
 }
 
 static bool vsvfl_try_open()
@@ -858,8 +937,8 @@ static bool vsvfl_try_open()
 
         for (uint32_t blk = g_fsys_blk_off; blk < g_fsys_blk_off + 200u && !found_any; blk++) {
             for (uint32_t pg = 0u; pg < 8u; pg++) {
-                uint32_t st = vfl_read_cxt(ce, blk, pg);
-                if (st == FMI_READ_OK && g_dma->meta[8] == 0x00u && g_dma->meta[9] == 0x80u) {
+                uint32_t st = vfl_read_cxt(ce, blk, pg, true);
+                if (st == FMI_READ_OK) {
                     for (uint32_t k = 0u; k < countof(cxt_blks); k++)
                         cxt_blks[k] = le16(g_dma->scratch[0].b + 0x68eu + k * 2u);
                     found_any = true;
@@ -876,7 +955,7 @@ static bool vsvfl_try_open()
         uint16_t win_blk = 0xffffu;
         for (uint32_t k = 0u; k < countof(cxt_blks); k++) {
             uint16_t b = cxt_blks[k];
-            if (b < NAND_BLOCKS_PER_CE && vfl_read_cxt(ce, b, 0u) == FMI_READ_OK) {
+            if (b < NAND_BLOCKS_PER_CE && vfl_read_cxt(ce, b, 0u, false) == FMI_READ_OK) {
                 uint32_t age = g_dma->scratch[0].w[0];
                 if (age != 0u && age <= min_blk_age) {
                     min_blk_age = age;
@@ -888,7 +967,7 @@ static bool vsvfl_try_open()
             return false;
 
         for (uint32_t pg = 0u; pg < NAND_PAGES_PER_BLOCK; pg += 8u) {
-            if (vfl_read_cxt(ce, win_blk, pg) != FMI_READ_OK)
+            if (vfl_read_cxt(ce, win_blk, pg, false) != FMI_READ_OK)
                 break;
             memcpy(g_vfl_cxt[ce], g_dma->scratch[0].b, 2048u);
         }
@@ -905,35 +984,50 @@ static bool vsvfl_try_open()
     return g_vfl_data_vbs > 0u;
 }
 
-static bool vsvfl_init()
-{
-    g_ce_split_mode = false;
-    if (vsvfl_try_open())
-        return true;
-    g_ce_split_mode = true;
-    return vsvfl_try_open();
-}
-
-static uint32_t vsvfl_remap_block(uint32_t ce, uint32_t t_blk)
+static void vsvfl_build_remap_table()
 {
     uint32_t avail_per_plane = NAND_BLOCKS_PER_CE / NAND_BANKS_PER_CE;
-    if (avail_per_plane <= g_vfl_good_blks_per_plane)
-        return t_blk;
-
-    uint32_t spare_per_plane = avail_per_plane - g_vfl_good_blks_per_plane;
+    uint32_t spare_per_plane = (avail_per_plane > g_vfl_good_blks_per_plane)
+                                   ? (avail_per_plane - g_vfl_good_blks_per_plane)
+                                   : 0u;
     uint32_t num_spares = spare_per_plane * NAND_BANKS_PER_CE;
     if (num_spares > 800u)
         num_spares = 800u;
 
-    const uint8_t *tbl = g_vfl_cxt[ce] + 0x26u;
-    for (uint32_t i = 0u; i < num_spares; i++) {
-        if (le16(tbl + i * 2u) == t_blk) {
-            uint32_t bank = i / spare_per_plane;
-            uint32_t off = i % spare_per_plane;
-            return ((g_vfl_good_blks_per_plane + off) << 1) | bank;
+    for (uint32_t ce = 0u; ce < NAND_NUM_CES; ce++) {
+        uint16_t *map = g_vfl_remap[ce];
+        for (uint32_t blk = 0u; blk < NAND_BLOCKS_PER_CE; blk++)
+            map[blk] = (uint16_t)blk;
+        if (spare_per_plane == 0u)
+            continue;
+        const uint8_t *tbl = g_vfl_cxt[ce] + 0x26u;
+        for (uint32_t i = 0u; i < num_spares; i++) {
+            uint16_t bad = le16(tbl + i * 2u);
+            if (bad < NAND_BLOCKS_PER_CE && map[bad] == bad) {
+                uint32_t bank = i / spare_per_plane;
+                uint32_t off = i % spare_per_plane;
+                map[bad] = (uint16_t)(((g_vfl_good_blks_per_plane + off) << 1) | bank);
+            }
         }
     }
-    return t_blk;
+}
+
+static bool vsvfl_init()
+{
+    g_ce_split_mode = false;
+    bool ok = vsvfl_try_open();
+    if (!ok) {
+        g_ce_split_mode = true;
+        ok = vsvfl_try_open();
+    }
+    if (ok)
+        vsvfl_build_remap_table();
+    return ok;
+}
+
+static inline uint32_t vsvfl_remap_block(uint32_t ce, uint32_t t_blk)
+{
+    return (t_blk < NAND_BLOCKS_PER_CE) ? (uint32_t)g_vfl_remap[ce][t_blk] : t_blk;
 }
 
 static void vsvfl_vpn_to_nand(uint32_t vpn, uint32_t *out_ce, uint32_t *out_nand_page)
@@ -1064,9 +1158,17 @@ static bool yaftl_open()
     for (uint32_t i = 0u; i < idx_cnt; i++) {
         uint32_t base_vpn = idx_vbs[i].vb * VFL_PAGES_PER_VB;
         uint32_t btoc_vpn = base_vpn + data_pages_per_vb, bage = 0u;
+        uint32_t ce1 = 0u, np1 = 0u;
+        vsvfl_vpn_to_nand(btoc_vpn + 1u, &ce1, &np1);
 
-        if (vsvfl_read_meta(btoc_vpn + 1u) == FMI_READ_OK && (g_dma->meta[9] & 0x08u) &&
-            yaftl_read_btoc(btoc_vpn, &bage)) {
+        bool got_btoc = false;
+        if (fmi_read_sectors_raw(ce1, np1, 8u, g_dma->scratch[1].b, g_dma->meta) == FMI_READ_OK &&
+            (g_dma->meta[9] & 0x08u)) {
+            bage = le32(g_dma->meta + 4u);
+            decrypt_data_words(g_dma->scratch[1].w, NAND_PAGE_WORDS, np1, 0u, DATA_AES_WHT_CBC_PPN);
+            got_btoc = (vsvfl_read_whiten_page(btoc_vpn, &g_dma->scratch[0]) == FMI_READ_OK);
+        }
+        if (got_btoc) {
             for (uint32_t p = 0u; p < data_pages_per_vb; p++)
                 yaftl_toc_update(g_dma->scratch[p / 2048u].w[p % 2048u], base_vpn + p, bage);
         } else {
@@ -1166,17 +1268,17 @@ static bool yaftl_get_idx_page(uint32_t idx_no, const page_buf_t **out_buf, uint
     return true;
 }
 
-static const page_buf_t *yaftl_read_lpn_cached(uint32_t lpn)
+static bool yaftl_resolve_lpn(uint32_t lpn, uint32_t *out_vpn)
 {
     if (lpn >= g_yaftl_max_lpn)
-        return nullptr;
+        return false;
 
     uint32_t ovs = yaftl_ov_find(lpn);
     bool has_ov = (ovs < YAFTL_OV_CAP && g_ov_lpn[ovs] == lpn);
 
     uint32_t idx_no = lpn / 2048u;
     if (idx_no >= MAX_INDEX_PAGES)
-        return nullptr;
+        return false;
 
     uint32_t vpn = 0xffff'ffffu;
     if (g_toc_vpn[idx_no] == 0xffff'ffffu) {
@@ -1186,9 +1288,18 @@ static const page_buf_t *yaftl_read_lpn_cached(uint32_t lpn)
         const page_buf_t *idx_buf = nullptr;
         uint32_t iage = 0u;
         if (!yaftl_get_idx_page(idx_no, &idx_buf, &iage))
-            return nullptr;
+            return false;
         vpn = (has_ov && g_ov_age[ovs] >= iage) ? g_ov_vpn[ovs] : idx_buf->w[lpn % 2048u];
     }
+    *out_vpn = vpn;
+    return true;
+}
+
+static const page_buf_t *yaftl_read_lpn_cached(uint32_t lpn)
+{
+    uint32_t vpn = 0xffff'ffffu;
+    if (!yaftl_resolve_lpn(lpn, &vpn))
+        return nullptr;
     if (vpn == 0xffff'ffffu)
         return &g_zero_page;
 
@@ -1222,6 +1333,33 @@ static const page_buf_t *yaftl_read_lpn_cached(uint32_t lpn)
     g_lpn_cache_lpn[slot] = lpn;
     g_lpn_cache_lru[slot] = ++g_lpn_lru_clock;
     return dst;
+}
+
+static bool yaftl_read_lpn_direct(uint32_t lpn, uint8_t *out)
+{
+    for (uint32_t i = 0u; i < LPN_CACHE_SLOTS; i++) {
+        if (g_lpn_cache_lpn[i] == lpn) {
+            g_lpn_cache_lru[i] = ++g_lpn_lru_clock;
+            memcpy(out, g_dma->lpn_cache[i].b, NAND_PAGE_BYTES);
+            return true;
+        }
+    }
+
+    uint32_t vpn = 0xffff'ffffu;
+    if (!yaftl_resolve_lpn(lpn, &vpn))
+        return false;
+    if (vpn == 0xffff'ffffu) {
+        memset_explicit(out, 0, NAND_PAGE_BYTES);
+        return true;
+    }
+
+    uint32_t ce = 0u, nand_page = 0u;
+    vsvfl_vpn_to_nand(vpn, &ce, &nand_page);
+    if (fmi_read_sectors_raw(ce, nand_page, 8u, out, g_dma->meta) != FMI_READ_OK)
+        return false;
+    decrypt_data_words(
+        (uint32_t *)(void *)out, NAND_PAGE_WORDS, nand_page, lpn, (data_aes_mode_t)g_data_aes_mode);
+    return true;
 }
 
 // lwvm
@@ -1305,10 +1443,18 @@ static bool lwvm_read_part(uint64_t off, uint32_t len, void *dst)
         if (take > len)
             take = len;
 
-        const page_buf_t *pg = yaftl_read_lpn_cached((uint32_t)(phys_off >> 13));
-        if (pg == nullptr)
-            return false;
-        memcpy(out, pg->b + in_page, take);
+        uint32_t lpn = (uint32_t)(phys_off >> 13);
+        uintptr_t out_addr = (uintptr_t)out;
+        if (in_page == 0u && take == NAND_PAGE_BYTES && g_data_aes_mode >= 0 &&
+            (out_addr & 63u) == 0u && out_addr >= 0x8000'0000u && out_addr <= 0x9f5f'e000u) {
+            if (!yaftl_read_lpn_direct(lpn, out))
+                return false;
+        } else {
+            const page_buf_t *pg = yaftl_read_lpn_cached(lpn);
+            if (pg == nullptr)
+                return false;
+            memcpy(out, pg->b + in_page, take);
+        }
         out += take;
         off += take;
         len -= take;
@@ -1374,6 +1520,10 @@ static bool jnl_put_block(uint64_t off, uint32_t size, const uint8_t *data)
     memcpy(g_jnl_pool + poff, data, size);
     g_jnl_pool_used += size;
     g_jnl_blks[g_jnl_blk_cnt++] = (jnl_blk_t){.off = off, .size = size, .pool_off = poff};
+    if (off < g_jnl_min_off)
+        g_jnl_min_off = off;
+    if (off + size > g_jnl_max_end)
+        g_jnl_max_end = off + size;
     return true;
 }
 
@@ -1381,6 +1531,8 @@ static void hfs_replay_journal(const uint8_t vh[512])
 {
     g_jnl_blk_cnt = 0u;
     g_jnl_pool_used = 0u;
+    g_jnl_min_off = 0xffff'ffff'ffff'ffffull;
+    g_jnl_max_end = 0ull;
 
     uint32_t attrs = be32(vh + 0x04u), jib_blk = be32(vh + 0x0cu);
     if ((attrs & HFS_VOL_ATTR_JOURNALED) == 0u || jib_blk == 0u)
@@ -1517,6 +1669,8 @@ static bool hfs_read_part(uint64_t off, uint32_t len, void *dst)
 
     uint8_t *out = (uint8_t *)dst;
     uint64_t req_end = off + len;
+    if (req_end <= g_jnl_min_off || off >= g_jnl_max_end)
+        return true;
     for (uint32_t i = 0u; i < g_jnl_blk_cnt; i++) {
         uint64_t b_start = g_jnl_blks[i].off, b_end = b_start + g_jnl_blks[i].size;
         if (b_end <= off || b_start >= req_end)
@@ -1584,14 +1738,19 @@ static uint32_t hfs_btree_find_leaf(hfs_btree_t *bt,
         if (kind != 0u)
             return 0u;
 
-        uint32_t best_child = 0u;
-        for (uint16_t r = 0u; r < num_recs; r++) {
+        uint32_t lo = 0u, hi = num_recs;
+        while (lo < hi) {
+            uint32_t mid = lo + ((hi - lo) >> 1);
             const uint8_t *kp = nullptr;
-            const uint8_t *rec = hfs_btree_rec(bt, r, &kp);
-            if (cmp_key(kp, ctx) > 0)
-                break;
-            best_child = be32(rec);
+            hfs_btree_rec(bt, mid, &kp);
+            if (cmp_key(kp, ctx) <= 0)
+                lo = mid + 1u;
+            else
+                hi = mid;
         }
+        if (lo == 0u)
+            return 0u;
+        uint32_t best_child = be32(hfs_btree_rec(bt, lo - 1u, nullptr));
         if (best_child == 0u)
             return 0u;
         cur = best_child;
@@ -1798,14 +1957,18 @@ static const uint8_t *hfs_cat_find_rec(const hfs_cat_key_t *key)
     if (hfs_btree_find_leaf(&g_hfs_cat, hfs_cmp_cat_key, key) == 0u)
         return nullptr;
     uint16_t num_recs = be16(g_hfs_cat.buf + 10u);
-    for (uint16_t r = 0u; r < num_recs; r++) {
+    uint32_t lo = 0u, hi = num_recs;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
         const uint8_t *kp = nullptr;
-        const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, r, &kp);
+        const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, mid, &kp);
         int cmp = hfs_cmp_cat_key(kp, key);
-        if (cmp > 0)
-            return nullptr;
         if (cmp == 0)
             return rec;
+        if (cmp < 0)
+            lo = mid + 1u;
+        else
+            hi = mid;
     }
     return nullptr;
 }
@@ -2004,15 +2167,22 @@ static bool fpart_read_special_block(uint32_t blk,
 
         bool whitened = false;
         if (memcmp(g_dma->scratch[0].b, sig, 16u)) {
-            decrypt_data_words(
-                g_dma->scratch[0].w, NAND_PAGE_WORDS, nand_page, 0u, DATA_AES_WHT_CBC_PPN);
-            if (memcmp(g_dma->scratch[0].b, sig, 16u)) {
+            uint32_t probe[4] = {
+                g_dma->scratch[0].w[0],
+                g_dma->scratch[0].w[1],
+                g_dma->scratch[0].w[2],
+                g_dma->scratch[0].w[3],
+            };
+            decrypt_data_words(probe, 4u, nand_page, 0u, DATA_AES_WHT_CBC_PPN);
+            if (memcmp(probe, sig, 16u)) {
                 if (g_syscfg_diag.sample_blk == 0xffff'ffffu) {
                     g_syscfg_diag.sample_blk = blk;
-                    g_syscfg_diag.sample_w0 = g_dma->scratch[0].w[0];
+                    g_syscfg_diag.sample_w0 = probe[0];
                 }
                 continue;
             }
+            decrypt_data_words(
+                g_dma->scratch[0].w, NAND_PAGE_WORDS, nand_page, 0u, DATA_AES_WHT_CBC_PPN);
             whitened = true;
         }
 
@@ -2127,6 +2297,14 @@ static void fpart_load_syscfg()
     }
 }
 
+static void fpart_ensure_syscfg()
+{
+    if (g_syscfg_loaded || !g_fs_ready)
+        return;
+    g_syscfg_loaded = true;
+    fpart_load_syscfg();
+}
+
 // api
 bool fs_init()
 {
@@ -2134,21 +2312,27 @@ bool fs_init()
 
     g_fs_ready = false;
     g_syscfg_len = g_syscfg_keys = 0u;
+    g_syscfg_loaded = false;
     memset_explicit(&g_syscfg_diag, 0, (uint32_t)sizeof(g_syscfg_diag));
     g_jnl_blk_cnt = g_jnl_pool_used = 0u;
+    g_jnl_min_off = 0xffff'ffff'ffff'ffffull;
+    g_jnl_max_end = 0ull;
     g_fs_ready = h2fmi_hw_init() && fpart_init() && vsvfl_init() && yaftl_open() && lwvm_open() &&
                  hfs_open();
-    if (g_fs_ready)
-        fpart_load_syscfg();
     return g_fs_ready;
 }
 
 bool fs_is_ready() { return g_fs_ready; }
 uint32_t fs_nand_readid() { return g_nand_readid; }
-uint32_t fs_syscfg_key_count() { return g_syscfg_keys; }
+uint32_t fs_syscfg_key_count()
+{
+    fpart_ensure_syscfg();
+    return g_syscfg_keys;
+}
 
 bool fs_syscfg_find(uint32_t tag, const void **out_data, uint32_t *out_size)
 {
+    fpart_ensure_syscfg();
     for (uint32_t i = 0u; i < g_syscfg_keys; i++) {
         uint32_t off = SYSCFG_HDR_SIZE + i * SYSCFG_ENTRY_SIZE;
         if (off + SYSCFG_ENTRY_SIZE > g_syscfg_len)
@@ -2194,6 +2378,7 @@ uint32_t fs_syscfg_copy(uint32_t tag, void *dst, uint32_t max_len)
 
 void fs_syscfg_get_diag(fs_syscfg_diag_t *out)
 {
+    fpart_ensure_syscfg();
     if (out != nullptr)
         *out = g_syscfg_diag;
 }
