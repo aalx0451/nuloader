@@ -3,13 +3,13 @@ TARGET_ARCH = -target armv7-none-eabi -mcpu=cortex-a9 -marm -mfloat-abi=soft
 INCDIR      = include
 OBJDIR      = obj
 
-CC          = clang
-LD          = ld-new
-OBJCOPY     = llvm-objcopy
+CC          = `printf '%s' "${CC:-clang}"`
+LD          = `if [ -n "$LD" ]; then printf '%s' "$LD"; else command -v ld.lld 2>/dev/null || command -v ld-new 2>/dev/null || echo ld.lld; fi`
+OBJCOPY     = `printf '%s' "${OBJCOPY:-llvm-objcopy}"`
 
 CFLAGS      = $TARGET_ARCH -mno-unaligned-access -std=c2y -ffreestanding \
               -nostdlib -fno-unwind-tables -ffunction-sections -fdata-sections \
-              -Os -I$INCDIR -Weverything -fdefer-ts \
+              -O2 -I$INCDIR -Weverything -fdefer-ts \
               -Wno-pre-c23-compat -Wno-c++98-compat \
               -Wno-declaration-after-statement -Wno-unsafe-buffer-usage \
               -Wno-pre-c2y-compat -Wno-four-char-constants \
@@ -17,7 +17,7 @@ CFLAGS      = $TARGET_ARCH -mno-unaligned-access -std=c2y -ffreestanding \
               -fpie -fvisibility=hidden
 
 ASFLAGS     = $TARGET_ARCH
-LDFLAGS     = -T linker.ld -pie -Bsymbolic -z noexecstack --gc-sections --no-warn-rwx-segments
+LDFLAGS     = -T linker.ld -pie -Bsymbolic -z noexecstack --gc-sections
 
 BIN         = nuloader.bin
 ELF         = $OBJDIR/nuloader.elf
@@ -38,25 +38,41 @@ CONDIR      = /loader
 BOOTDIR     = /boot
 INST_CONFS  = ${CON_NAMES:%=$CONDIR/%}
 
-NPROC       = 4
+NPROC       = `nproc 2>/dev/null || echo 4`
 
 all:V: $BIN
 
 $OBJDIR/%.o:Q: %.S
 	printf '\tAS\t%s\n' "$stem.S"
-	mkdir -p `dirname $target`
+	d=`dirname "$target"`
+	i=0
+	while [ ! -d "$d" ] && [ "$i" -lt 5 ]; do
+		mkdir -p "$d" 2>/dev/null || true
+		i=$((i + 1))
+	done
+	[ -d "$d" ] || mkdir -p "$d"
 	$CC $ASFLAGS -c $stem.S -o $target
 
 $OBJDIR/%.o:Q: %.c
 	printf '\tCC\t%s\n' "$stem.c"
-	mkdir -p `dirname $target`
+	d=`dirname "$target"`
+	i=0
+	while [ ! -d "$d" ] && [ "$i" -lt 5 ]; do
+		mkdir -p "$d" 2>/dev/null || true
+		i=$((i + 1))
+	done
+	[ -d "$d" ] || mkdir -p "$d"
 	$CC $CFLAGS -c $stem.c -o $target
 
 $OBJS_C: $HDRS
 
 $BIN:Q: $OBJS linker.ld
 	printf '\tLD\t%s\n' "$ELF"
-	$LD $LDFLAGS $OBJS -o $ELF
+	extra_ldflags=""
+	if $LD --help 2>&1 | grep -q -- --no-warn-rwx-segments; then
+		extra_ldflags="--no-warn-rwx-segments"
+	fi
+	$LD $LDFLAGS $extra_ldflags $OBJS -o $ELF
 	printf '\tOBJCOPY\t%s\n' "$target"
 	$OBJCOPY -O binary $ELF $target
 	touch -A 01 "$target" 2>/dev/null || touch -d "+1 second" "$target" 2>/dev/null || true

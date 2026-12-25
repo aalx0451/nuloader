@@ -22,8 +22,8 @@ SECTIONS {
         *(.data.rel.ro*)
     }
 
-    .data : ALIGN(8) {
-        *(.data*)
+    .dynamic : ALIGN(4) {
+        *(.dynamic)
     }
 
     .got : ALIGN(4) {
@@ -33,15 +33,15 @@ SECTIONS {
         *(.igot)
     }
 
+    .data : ALIGN(8) {
+        *(.data*)
+    }
+
     .rel.dyn : ALIGN(4) {
         __rel_dyn_start = .;
         *(.rel.dyn)
         *(.rel.*)
         __rel_dyn_end = .;
-    }
-
-    .dynamic : ALIGN(4) {
-        *(.dynamic)
     }
 
     .dynsym : ALIGN(4) {
@@ -64,9 +64,10 @@ SECTIONS {
         __bss_start = .;
         *(.bss*)
         *(COMMON)
-        . = ALIGN(4);
+        . = ALIGN(8);
         __bss_end = .;
     }
+
 
     .stack (NOLOAD) : ALIGN(16) {
         __stack_bottom = .;

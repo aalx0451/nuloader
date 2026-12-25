@@ -1,4 +1,5 @@
-CC      = clang
+CC      = `printf '%s' "${CC:-clang}"`
+LDID    = `printf '%s' "${LDID:-ldid}"`
 CFLAGS  = -std=c2y -fdefer-ts
 LDFLAGS = -framework CoreFoundation -framework IOKit
 
@@ -12,10 +13,10 @@ DESTDIR =
 all:VQ: $TARGET
 
 $TARGET:Q: $DEPS
-    printf "\tCCLD\t%s\n" $target
-    $CC $CFLAGS $LDFLAGS $SRCS -o $TARGET
-    printf "\tLDID\t%s\n" $target
-    ldid -S$target.plist $target
+	printf "\tCCLD\t%s\n" $target
+	$CC $CFLAGS $LDFLAGS $SRCS -o $TARGET
+	printf "\tLDID\t%s\n" $target
+	$LDID -S$target.plist $target
 
 compile_flags.txt:Q: mkfile
     printf "%s\n" $CFLAGS | tee $target
