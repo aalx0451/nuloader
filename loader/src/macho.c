@@ -19,7 +19,7 @@ constexpr uint32_t MACHO_CMDS_CAP = 16384u;
 constexpr uint32_t READ_CHUNK_SIZE = 256u * 1024u;
 constexpr uint32_t VRAM_SIZE = DISPLAY_STRIDE * DISPLAY_HEIGHT;
 
-static uint8_t g_macho_cmds[MACHO_CMDS_CAP];
+[[gnu::section(".noinit")]] static uint8_t g_macho_cmds[MACHO_CMDS_CAP];
 
 static inline uint32_t le32(const void *p)
 {

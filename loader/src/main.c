@@ -5,28 +5,30 @@
 #include <mmu.h>
 
 static loader_cfg_t g_cfg;
-static boot_entry_t g_entries[MAX_BOOT_ENTRIES];
+[[gnu::section(".noinit")]] static boot_entry_t g_entries[MAX_BOOT_ENTRIES];
+static uint32_t g_entry_count;
+static uint32_t g_default_idx;
+
+static void boot_early_init()
+{
+    io_fs_init();
+    config_load_all(&g_cfg, g_entries, MAX_BOOT_ENTRIES, &g_entry_count, &g_default_idx);
+}
 
 [[noreturn]] void nuloader_main();
 
 [[noreturn]] void nuloader_main()
 {
     mmu_init();
-    io_init();
+    io_init_with_work(boot_early_init);
     io_set_backlight(true, IO_BL_LEVEL_MAX);
 
     btn_wait_release(BTN_POWER);
 
-    io_fs_init();
-
-    uint32_t count = 0u;
-    uint32_t default_idx = 0u;
-    config_load_all(&g_cfg, g_entries, MAX_BOOT_ENTRIES, &count, &default_idx);
-
-    uint32_t selected = default_idx;
+    uint32_t selected = g_default_idx;
     bool allow_autoboot = true;
     for (;;) {
-        selected = menu_run(&g_cfg, g_entries, count, selected, allow_autoboot);
+        selected = menu_run(&g_cfg, g_entries, g_entry_count, selected, allow_autoboot);
         allow_autoboot = false;
         boot_execute(&g_entries[selected]);
     }

@@ -59,10 +59,18 @@ _start:
     add     r1, r1, r3
 
     mov     r2, #0
+    mov     r3, #0
+    mov     r4, #0
+    mov     r5, #0
     b       4f
-3:  str     r2, [r0], #4
-4:  cmp     r0, r1
-    blo     3b
+3:  stmia   r0!, {r2, r3, r4, r5}
+4:  add     r6, r0, #16
+    cmp     r6, r1
+    bls     3b
+    b       6f
+5:  str     r2, [r0], #4
+6:  cmp     r0, r1
+    blo     5b
     dsb
 
     bl      nuloader_main

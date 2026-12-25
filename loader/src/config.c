@@ -4,7 +4,7 @@
 #include <stdcountof.h>
 #include <string.h>
 
-static char g_cfg_buf[4096];
+[[gnu::section(".noinit")]] static char g_cfg_buf[4096];
 
 static inline bool cfg_is_space(char c) { return c == ' ' || c == '\t'; }
 
@@ -88,15 +88,18 @@ static void cfg_unquote_inplace(char *s)
 
 static bool cfg_read_text(const char *path)
 {
-    uint64_t fsize64 = 0ull;
-    uint32_t got = 0u;
-    if (!io_fs_file_size(path, &fsize64) || fsize64 >= sizeof(g_cfg_buf) ||
-        !io_fs_read_file(path, g_cfg_buf, (uint32_t)sizeof(g_cfg_buf) - 1u, &got) ||
-        got >= sizeof(g_cfg_buf)) {
+    fs_file_t f;
+    if (!io_fs_open(&f, path))
         return false;
+    bool ok = false;
+    if (f.size < sizeof(g_cfg_buf)) {
+        uint32_t want = (uint32_t)f.size, got = 0u;
+        ok = (want == 0u) || (io_fs_read(&f, g_cfg_buf, want, &got) && got == want);
+        if (ok)
+            g_cfg_buf[got] = '\0';
     }
-    g_cfg_buf[got] = '\0';
-    return true;
+    io_fs_close(&f);
+    return ok;
 }
 
 static bool cfg_next_kv(char **cursor, char **out_key, char **out_val)
@@ -142,7 +145,7 @@ static bool cfg_next_kv(char **cursor, char **out_key, char **out_val)
 
 static void cfg_parse_global(loader_cfg_t *cfg)
 {
-    if (!io_fs_is_file("/loader/loader.conf") || !cfg_read_text("/loader/loader.conf"))
+    if (!cfg_read_text("/loader/loader.conf"))
         return;
 
     char *cur = g_cfg_buf, *key = nullptr, *val = nullptr;
@@ -268,10 +271,11 @@ void config_load_all(loader_cfg_t *cfg,
                     continue;
                 }
 
+                if (dent.type != FS_TYPE_FILE && dent.type != FS_TYPE_SYMLINK)
+                    continue;
                 char full_path[320] = "/loader/";
                 strlcpy(full_path + 8u, dent.name, (uint32_t)(sizeof(full_path) - 8u));
-                if (io_fs_is_file(full_path) &&
-                    cfg_parse_entry(dent.name, full_path, &entries[count]))
+                if (cfg_parse_entry(dent.name, full_path, &entries[count]))
                     count++;
             }
         }

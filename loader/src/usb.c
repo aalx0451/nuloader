@@ -141,9 +141,9 @@ typedef struct {
 
 static_assert(sizeof(usb_dma_arena_t) % 64u == 0u);
 
-static uint32_t g_usb_dma_raw[(sizeof(usb_dma_arena_t) + 64u) / 4u];
-static uint8_t g_ep0_out_accum[EP0_OUT_ACCUM_CAP + 1u];
-static uint8_t g_ser_tx_ring[SER_TX_RING_CAP];
+[[gnu::section(".noinit")]] static uint32_t g_usb_dma_raw[(sizeof(usb_dma_arena_t) + 64u) / 4u];
+[[gnu::section(".noinit")]] static uint8_t g_ep0_out_accum[EP0_OUT_ACCUM_CAP + 1u];
+[[gnu::section(".noinit")]] static uint8_t g_ser_tx_ring[SER_TX_RING_CAP];
 static usb_state_t g_usb;
 
 static inline uint16_t le16(const void *p)

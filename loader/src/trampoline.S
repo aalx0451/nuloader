@@ -68,6 +68,13 @@ boot_trampoline:
     orr     r0, r1, r2
     tst     r0, #3
     bne     .Lcopy_bytes
+.Lcopy_words12:
+    cmp     r3, #12
+    blo     .Lcopy_words
+    ldmia   r2!, {r0, ip, lr}
+    stmia   r1!, {r0, ip, lr}
+    sub     r3, r3, #12
+    b       .Lcopy_words12
 .Lcopy_words:
     cmp     r3, #4
     blo     .Lcopy_bytes
@@ -89,6 +96,8 @@ boot_trampoline:
     mrc     p15, 0, r0, c1, c0, 0
     tst     r0, #4
     beq     .Lno_dcache_clean
+    tst     r11, #2                  @ EXEC_FLAG_PL310_OFF (caller already flushed/disabled PL310)
+    bne     .Lno_dcache_clean
     cmp     r6, #0
     beq     .Lno_dcache_clean
 

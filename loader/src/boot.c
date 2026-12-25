@@ -231,19 +231,12 @@ static bool boot_range_ok(uint32_t addr, uint32_t size)
            !exec_ranges_overlap(addr, size, self_start, self_size);
 }
 
-static bool boot_load_file(const char *path, uint32_t dst_addr, uint32_t size)
+static bool boot_read_open_file(fs_file_t *f, uint32_t dst_addr, uint32_t size)
 {
-    fs_file_t f;
-    if (!io_fs_open(&f, path)) {
-        boot_error("failed to open file");
-        return false;
-    }
-    defer io_fs_close(&f);
-
     uint8_t *out = (uint8_t *)(uintptr_t)dst_addr;
     for (uint32_t rem = size; rem > 0u;) {
         uint32_t chunk = (rem > READ_CHUNK_SIZE) ? READ_CHUNK_SIZE : rem, got = 0u;
-        if (!io_fs_read(&f, out, chunk, &got) || got == 0u || got > chunk) {
+        if (!io_fs_read(f, out, chunk, &got) || got == 0u || got > chunk) {
             boot_error("disk read failed");
             return false;
         }
@@ -253,6 +246,17 @@ static bool boot_load_file(const char *path, uint32_t dst_addr, uint32_t size)
     return true;
 }
 
+static bool boot_load_file(const char *path, uint32_t dst_addr, uint32_t size)
+{
+    fs_file_t f;
+    if (!io_fs_open(&f, path)) {
+        boot_error("failed to open file");
+        return false;
+    }
+    defer io_fs_close(&f);
+    return boot_read_open_file(&f, dst_addr, size);
+}
+
 static bool boot_raw(const boot_entry_t *entry)
 {
     if (!entry->has_load_addr) {
@@ -260,13 +264,15 @@ static bool boot_raw(const boot_entry_t *entry)
         return false;
     }
 
-    uint64_t fsize64 = 0ull;
-    if (!io_fs_file_size(entry->kernel, &fsize64) || fsize64 == 0ull || fsize64 > MAX_IMAGE_SIZE) {
+    fs_file_t kf;
+    if (!io_fs_open(&kf, entry->kernel) || kf.size == 0ull || kf.size > MAX_IMAGE_SIZE) {
+        io_fs_close(&kf);
         boot_error("kernel not found or invalid size");
         return false;
     }
+    defer io_fs_close(&kf);
 
-    uint32_t size = (uint32_t)fsize64;
+    uint32_t size = (uint32_t)kf.size;
     uint32_t load_addr = entry->load_addr;
     uint32_t entry_addr = entry->has_entry_addr ? entry->entry_addr : load_addr;
 
@@ -301,7 +307,7 @@ static bool boot_raw(const boot_entry_t *entry)
     io_clear();
     printf("Loading %s (%u bytes) -> 0x%08x...\n", entry->kernel, size, load_addr);
 
-    if (!boot_load_file(entry->kernel, staging_addr, size))
+    if (!boot_read_open_file(&kf, staging_addr, size))
         return false;
     if (entry->quiesce_display)
         boot_quiesce_display();
@@ -494,7 +500,7 @@ static bool boot_xnu_finalize(const macho_image_t *img,
         .len = total_span,
         .entry = img->entry_phys,
         .arg0 = bootargs_phys,
-        .flags = EXEC_FLAG_DISABLE_CACHES,
+        .flags = EXEC_FLAG_DISABLE_CACHES | EXEC_FLAG_PL310_OFF,
     };
     exec_jump_relocated(&params, tramp_addr);
 }
@@ -553,19 +559,21 @@ static bool boot_xnu(const boot_entry_t *entry)
     }
     printf("Loaded %u segments, entry=0x%08x\n", img.seg_count, img.entry_phys);
 
-    uint64_t dt_size64 = 0ull;
-    if (!io_fs_file_size(dt_path, &dt_size64) || dt_size64 == 0ull || dt_size64 > MAX_DT_SIZE) {
+    fs_file_t dt_file;
+    if (!io_fs_open(&dt_file, dt_path) || dt_file.size == 0ull || dt_file.size > MAX_DT_SIZE) {
+        io_fs_close(&dt_file);
         boot_error("DeviceTree not found or invalid size");
         return false;
     }
+    defer io_fs_close(&dt_file);
 
-    uint32_t dt_raw_size = (uint32_t)dt_size64, dt_phys = 0u, dt_alloc_size = 0u;
+    uint32_t dt_raw_size = (uint32_t)dt_file.size, dt_phys = 0u, dt_alloc_size = 0u;
     if (!boot_alloc_dt(&img, dt_raw_size, &dt_phys, &dt_alloc_size, &err_msg)) {
         boot_error(err_msg);
         return false;
     }
     printf("Loading DeviceTree %s -> 0x%08x (%u B)...\n", dt_path, dt_phys, dt_raw_size);
-    if (!boot_load_file(dt_path, dt_phys, dt_raw_size))
+    if (!boot_read_open_file(&dt_file, dt_phys, dt_raw_size))
         return false;
 
     uint32_t rd_size = 0u;

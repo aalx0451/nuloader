@@ -68,6 +68,10 @@ SECTIONS {
         __bss_end = .;
     }
 
+    .noinit (NOLOAD) : ALIGN(64) {
+        *(.noinit*)
+        . = ALIGN(16);
+    }
 
     .stack (NOLOAD) : ALIGN(16) {
         __stack_bottom = .;

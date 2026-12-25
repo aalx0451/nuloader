@@ -82,8 +82,8 @@ static_assert(sizeof(usb_session_ctx_t) == 604u, "usb_session_ctx_t padding chec
 
 static usb_session_ctx_t g_ctx;
 static macho_image_t g_pending_img;
-static env_slot_t g_env[ENV_CAP];
-static uint8_t g_lzss_win[4096u + 17u];
+[[gnu::section(".noinit")]] static env_slot_t g_env[ENV_CAP];
+[[gnu::section(".noinit")]] static uint8_t g_lzss_win[4096u + 17u];
 static char g_serial_str[128];
 static char g_nonce_str[64];
 

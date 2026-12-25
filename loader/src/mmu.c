@@ -4,7 +4,7 @@ constexpr uint32_t L1_SECT_STRONGLY_ORDERED_XN = 0x0c12u; // TEX=000, C=0, B=0, 
 constexpr uint32_t L1_SECT_NORMAL_NC = 0x1c02u;           // TEX=001, C=0, B=0, AP=11, S=0
 constexpr uint32_t L1_SECT_NORMAL_WBWA = 0x1c0eu;         // TEX=001, C=1, B=1, AP=11, S=0
 
-static uint32_t g_ttb_storage[8192];
+[[gnu::section(".noinit")]] static uint32_t g_ttb_storage[8192];
 
 void mmu_init()
 {

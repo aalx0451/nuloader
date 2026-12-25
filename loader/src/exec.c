@@ -3,6 +3,7 @@
 
 #include <stdcountof.h>
 #include <stddef.h>
+#include <string.h>
 
 constexpr uint32_t DRAM_BASE = 0x8000'0000u;
 constexpr uint32_t DRAM_END = 0xa000'0000u;
@@ -101,8 +102,7 @@ bool exec_pick_trampoline(uint32_t avoid_a,
         }
 
     uint8_t *dst_code = (uint8_t *)(uintptr_t)tramp_page;
-    for (uint32_t i = 0u; i < sz; i++)
-        dst_code[i] = boot_trampoline[i];
+    memcpy(dst_code, boot_trampoline, sz);
 
     auto *dst_params = (exec_params_t *)(uintptr_t)(tramp_page + TRAMP_PARAMS_OFF);
     *dst_params = *params;

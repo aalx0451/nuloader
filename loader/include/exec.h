@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 constexpr uint32_t EXEC_FLAG_DISABLE_CACHES = (1u << 0);
+constexpr uint32_t EXEC_FLAG_PL310_OFF = (1u << 1);
 
 typedef struct {
     uint32_t dst;
