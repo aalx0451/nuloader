@@ -940,7 +940,7 @@ static uint32_t vfl_read_cxt(uint32_t ce, uint32_t blk, uint32_t pg, bool requir
 
 static bool vsvfl_try_open()
 {
-    uint32_t best_age = 0u, best_ce = 0u;
+    uint32_t best_age = 0xffff'ffffu, best_ce = 0u;
 
     for (uint32_t ce = 0u; ce < NAND_NUM_CES; ce++) {
         uint16_t cxt_blks[4] = {};
@@ -991,7 +991,7 @@ static bool vsvfl_try_open()
             return false;
 
         uint32_t ce_age = le32(g_vfl_cxt[ce]);
-        if (ce_age >= best_age) {
+        if (ce_age != 0u && ce_age <= best_age) {
             best_age = ce_age;
             best_ce = ce;
         }
@@ -1175,10 +1175,21 @@ static bool yaftl_open()
         if (vsvfl_read_meta(vb * VFL_PAGES_PER_VB) != FMI_READ_OK)
             continue;
         uint8_t flags = g_dma->meta[9];
-        if ((flags & 0x04u) && idx_cnt < countof(idx_vbs))
-            idx_vbs[idx_cnt++] = (vb_scan_t){.vb = vb, .age = le32(g_dma->meta + 4u)};
-        else if ((flags & 0x10u) && data_cnt < countof(g_data_vb_list))
+        if (flags & 0x04u) {
+            uint32_t age = le32(g_dma->meta + 4u);
+            if (idx_cnt < countof(idx_vbs)) {
+                idx_vbs[idx_cnt++] = (vb_scan_t){.vb = vb, .age = age};
+            } else {
+                uint32_t m = 0u;
+                for (uint32_t k = 1u; k < countof(idx_vbs); k++)
+                    if (idx_vbs[k].age < idx_vbs[m].age)
+                        m = k;
+                if (age > idx_vbs[m].age)
+                    idx_vbs[m] = (vb_scan_t){.vb = vb, .age = age};
+            }
+        } else if ((flags & 0x10u) && data_cnt < countof(g_data_vb_list)) {
             g_data_vb_list[data_cnt++] = (uint16_t)vb;
+        }
     }
 
     sort_vbs_asc(idx_vbs, idx_cnt);
@@ -2366,7 +2377,7 @@ static bool fpart_try_syscfg_at(uint32_t blk, uint32_t pages_per_blk)
     g_syscfg_diag.uniq_flash_sz = got;
     if (got >= 4u)
         g_syscfg_diag.uniq_magic = le32(g_syscfg_buf);
-    if (got < SYSCFG_HDR_SIZE || le32(g_syscfg_buf) != (uint32_t)'SCfg')
+    if (got < SYSCFG_HDR_SIZE || le32(g_syscfg_buf) != 0x5343'6667u)
         return false;
 
     uint32_t sh_size = le32(g_syscfg_buf + 0x04u);
@@ -2471,7 +2482,7 @@ bool fs_syscfg_find(uint32_t tag, const void **out_data, uint32_t *out_size)
         uint32_t etag = le32(e);
         const void *data = nullptr;
         uint32_t size = 0u;
-        if (etag == (uint32_t)'CNTB') {
+        if (etag == 0x434e'5442u) {
             if (le32(e + 4u) != tag)
                 continue;
             size = le32(e + 8u);
