@@ -865,8 +865,12 @@ static bool fpart_init()
         uint32_t tag = le32(ent);
         if (tag == 0x6673'7973u || tag == 0x7379'7366u) {
             uint32_t p_off = le32(ent + 4u), p_flg = le32(ent + 12u);
-            g_fsys_width = (p_flg & 8u) ? p_off : NAND_NUM_CES;
-            g_fsys_blk_off = (p_flg & 2u) ? p_off : 0u;
+            uint32_t width = (p_flg & 8u) ? p_off : NAND_NUM_CES;
+            uint32_t blk_off = (p_flg & 2u) ? p_off : 0u;
+            if (width == 0u || width > NAND_NUM_CES || blk_off >= NAND_BLOCKS_PER_CE)
+                return false;
+            g_fsys_width = width;
+            g_fsys_blk_off = blk_off;
             g_fsys_blk_depth = le32(ent + 8u);
             return true;
         }
@@ -880,20 +884,27 @@ static void fpart_map_phys_block(uint32_t ce,
                                  uint32_t *out_phys_blk)
 {
     if (g_has_cemetery && g_ptab_subst_cnt > 0u) {
-        uint32_t lin = phys_blk * g_fsys_width + ce;
-        uint32_t byte_idx = lin >> 3, bit_mask = 1u << (lin & 7u);
-        if (byte_idx < 32u && (g_ptab[0x22eu + byte_idx] & bit_mask) != 0u) {
-            uint32_t bit_rank =
-                (uint32_t)__builtin_popcount((uint32_t)g_ptab[0x22eu + byte_idx] & (bit_mask - 1u));
-            for (uint32_t b = 0u; b < byte_idx; b++)
-                bit_rank += (uint32_t)__builtin_popcount((uint32_t)g_ptab[0x22eu + b]);
-            if (bit_rank < g_ptab_subst_cnt) {
-                uint8_t sp_idx = g_ptab[0x366u + bit_rank];
-                if (sp_idx < g_ptab_spare_cnt) {
-                    uint32_t e = le32(g_ptab + 0x25au + (uint32_t)sp_idx * 4u);
-                    *out_ce = e >> 24;
-                    *out_phys_blk = e & 0x00ff'ffffu;
-                    return;
+        uint64_t lin64 = (uint64_t)phys_blk * g_fsys_width + ce;
+        if (lin64 < 32ull * 8ull) {
+            uint32_t lin = (uint32_t)lin64;
+            uint32_t byte_idx = lin >> 3, bit_mask = 1u << (lin & 7u);
+            if ((g_ptab[0x22eu + byte_idx] & bit_mask) != 0u) {
+                uint32_t bit_rank = (uint32_t)__builtin_popcount(
+                    (uint32_t)g_ptab[0x22eu + byte_idx] & (bit_mask - 1u));
+                for (uint32_t b = 0u; b < byte_idx; b++)
+                    bit_rank += (uint32_t)__builtin_popcount((uint32_t)g_ptab[0x22eu + b]);
+                if (bit_rank < g_ptab_subst_cnt) {
+                    uint8_t sp_idx = g_ptab[0x366u + bit_rank];
+                    if (sp_idx < g_ptab_spare_cnt) {
+                        uint32_t e = le32(g_ptab + 0x25au + (uint32_t)sp_idx * 4u);
+                        uint32_t s_ce = e >> 24;
+                        uint32_t s_blk = e & 0x00ff'ffffu;
+                        if (s_ce < NAND_NUM_CES && s_blk < NAND_BLOCKS_PER_CE) {
+                            *out_ce = s_ce;
+                            *out_phys_blk = s_blk;
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -935,7 +946,10 @@ static bool vsvfl_try_open()
         uint16_t cxt_blks[4] = {};
         bool found_any = false;
 
-        for (uint32_t blk = g_fsys_blk_off; blk < g_fsys_blk_off + 200u && !found_any; blk++) {
+        uint32_t scan_end = g_fsys_blk_off + 200u;
+        if (scan_end < g_fsys_blk_off || scan_end > NAND_BLOCKS_PER_CE)
+            scan_end = NAND_BLOCKS_PER_CE;
+        for (uint32_t blk = g_fsys_blk_off; blk < scan_end && !found_any; blk++) {
             for (uint32_t pg = 0u; pg < 8u; pg++) {
                 uint32_t st = vfl_read_cxt(ce, blk, pg, true);
                 if (st == FMI_READ_OK) {
@@ -966,11 +980,15 @@ static bool vsvfl_try_open()
         if (win_blk == 0xffffu)
             return false;
 
+        bool got_cxt = false;
         for (uint32_t pg = 0u; pg < NAND_PAGES_PER_BLOCK; pg += 8u) {
             if (vfl_read_cxt(ce, win_blk, pg, false) != FMI_READ_OK)
                 break;
             memcpy(g_vfl_cxt[ce], g_dma->scratch[0].b, 2048u);
+            got_cxt = true;
         }
+        if (!got_cxt)
+            return false;
 
         uint32_t ce_age = le32(g_vfl_cxt[ce]);
         if (ce_age >= best_age) {
@@ -1030,31 +1048,41 @@ static inline uint32_t vsvfl_remap_block(uint32_t ce, uint32_t t_blk)
     return (t_blk < NAND_BLOCKS_PER_CE) ? (uint32_t)g_vfl_remap[ce][t_blk] : t_blk;
 }
 
-static void vsvfl_vpn_to_nand(uint32_t vpn, uint32_t *out_ce, uint32_t *out_nand_page)
+static bool vsvfl_vpn_to_nand(uint32_t vpn, uint32_t *out_ce, uint32_t *out_nand_page)
 {
     uint32_t vblk = vpn / VFL_PAGES_PER_VB;
+    if (g_vfl_data_vbs == 0u || vblk >= g_vfl_data_vbs)
+        return false;
     uint32_t bank = vpn % NAND_NUM_BANKS;
     uint32_t ce = bank % NAND_NUM_CES, plane = bank / NAND_NUM_CES;
 
     uint32_t phys_blk = vsvfl_remap_block(ce, (vblk << 1) | plane);
     uint32_t pce = 0u, pblk = 0u;
     fpart_map_phys_block(ce, phys_blk, &pce, &pblk);
+    if (pce >= NAND_NUM_CES || pblk >= NAND_BLOCKS_PER_CE)
+        return false;
 
+    uint32_t nand_page = pblk * NAND_PAGES_PER_BLOCK + ((vpn % VFL_PAGES_PER_VB) / NAND_NUM_BANKS);
+    if (nand_page >= (1u << 24))
+        return false;
     *out_ce = pce;
-    *out_nand_page = pblk * NAND_PAGES_PER_BLOCK + ((vpn % VFL_PAGES_PER_VB) / NAND_NUM_BANKS);
+    *out_nand_page = nand_page;
+    return true;
 }
 
 static uint32_t vsvfl_read_meta(uint32_t vpn)
 {
     uint32_t ce = 0u, nand_page = 0u;
-    vsvfl_vpn_to_nand(vpn, &ce, &nand_page);
+    if (!vsvfl_vpn_to_nand(vpn, &ce, &nand_page))
+        return FMI_READ_ERR;
     return fmi_read_sectors_raw(ce, nand_page, 1u, g_dma->scratch[0].b, g_dma->meta);
 }
 
 static uint32_t vsvfl_read_whiten_page(uint32_t vpn, page_buf_t *data)
 {
     uint32_t ce = 0u, nand_page = 0u;
-    vsvfl_vpn_to_nand(vpn, &ce, &nand_page);
+    if (!vsvfl_vpn_to_nand(vpn, &ce, &nand_page))
+        return FMI_READ_ERR;
     return fmi_read_sectors_whiten(ce, nand_page, 8u, data, g_dma->meta);
 }
 
@@ -1159,10 +1187,9 @@ static bool yaftl_open()
         uint32_t base_vpn = idx_vbs[i].vb * VFL_PAGES_PER_VB;
         uint32_t btoc_vpn = base_vpn + data_pages_per_vb, bage = 0u;
         uint32_t ce1 = 0u, np1 = 0u;
-        vsvfl_vpn_to_nand(btoc_vpn + 1u, &ce1, &np1);
-
         bool got_btoc = false;
-        if (fmi_read_sectors_raw(ce1, np1, 8u, g_dma->scratch[1].b, g_dma->meta) == FMI_READ_OK &&
+        if (vsvfl_vpn_to_nand(btoc_vpn + 1u, &ce1, &np1) &&
+            fmi_read_sectors_raw(ce1, np1, 8u, g_dma->scratch[1].b, g_dma->meta) == FMI_READ_OK &&
             (g_dma->meta[9] & 0x08u)) {
             bage = le32(g_dma->meta + 4u);
             decrypt_data_words(g_dma->scratch[1].w, NAND_PAGE_WORDS, np1, 0u, DATA_AES_WHT_CBC_PPN);
@@ -1311,7 +1338,8 @@ static const page_buf_t *yaftl_read_lpn_cached(uint32_t lpn)
     }
 
     uint32_t ce = 0u, nand_page = 0u;
-    vsvfl_vpn_to_nand(vpn, &ce, &nand_page);
+    if (!vsvfl_vpn_to_nand(vpn, &ce, &nand_page))
+        return nullptr;
     page_buf_t *dst = &g_dma->lpn_cache[slot];
     g_lpn_cache_lpn[slot] = 0xffff'ffffu;
     if (fmi_read_sectors_raw(ce, nand_page, 8u, dst->b, g_dma->meta) != FMI_READ_OK)
@@ -1353,8 +1381,11 @@ static bool yaftl_read_lpn_direct(uint32_t lpn, uint8_t *out)
         return true;
     }
 
+    if (g_data_aes_mode < 0)
+        return false;
     uint32_t ce = 0u, nand_page = 0u;
-    vsvfl_vpn_to_nand(vpn, &ce, &nand_page);
+    if (!vsvfl_vpn_to_nand(vpn, &ce, &nand_page))
+        return false;
     if (fmi_read_sectors_raw(ce, nand_page, 8u, out, g_dma->meta) != FMI_READ_OK)
         return false;
     decrypt_data_words(
@@ -1391,17 +1422,23 @@ static bool lwvm_open()
     const uint8_t *hdr = pg0->b;
     uint64_t media_size = le64(hdr + 0x20u);
     uint32_t num_parts = le32(hdr + 0x28u);
-    if (num_parts == 0u || num_parts > 8u)
+    if (media_size < NAND_PAGE_BYTES || num_parts == 0u || num_parts > 8u)
         return false;
 
     uint64_t tmp = (media_size - 1ull) >> 10;
     g_lwvm_chunk_bits = tmp ? (64u - (uint32_t)__builtin_clzll(tmp)) : 0u;
+    if (g_lwvm_chunk_bits > 32u)
+        return false;
 
     uint32_t target_part = 0xffff'ffffu;
     for (uint32_t i = 0u; i < num_parts; i++) {
         const uint8_t *pe = hdr + 0x200u + i * 0x80u;
         if (!memcmp(pe, HFS_UUID, 16u) && (pe[0x36] & 1u) == 0u) {
-            g_lwvm_part_size = le64(pe + 0x28u) - le64(pe + 0x20u) + 1ull;
+            uint64_t p_start = le64(pe + 0x20u);
+            uint64_t p_end = le64(pe + 0x28u);
+            if (p_end < p_start || p_end >= media_size || (p_end - p_start) == 0xffff'ffff'ffff'ffffull)
+                return false;
+            g_lwvm_part_size = p_end - p_start + 1ull;
             target_part = i;
             break;
         }
@@ -1639,6 +1676,8 @@ static void hfs_replay_journal(const uint8_t vh[512])
         if (!valid || sum_bsize != data_bytes)
             break;
 
+        uint32_t saved_blk_cnt = g_jnl_blk_cnt;
+        uint32_t saved_pool_used = g_jnl_pool_used;
         uint64_t apply_cur = data_start;
         for (uint16_t i = 1u; i < num_blocks; i++) {
             const uint8_t *bi = g_jnl_blhdr_buf + 16u + (uint32_t)i * 16u;
@@ -1652,8 +1691,12 @@ static void hfs_replay_journal(const uint8_t vh[512])
                 break;
             }
         }
-        if (!valid)
+        if (!valid) {
+            // Roll back partial transaction so metadata stays consistent.
+            g_jnl_blk_cnt = saved_blk_cnt;
+            g_jnl_pool_used = saved_pool_used;
             break;
+        }
 
         cur = probe_cur;
         remaining -= data_bytes;
@@ -1700,9 +1743,15 @@ static bool hfs_read_fork_exact(const hfs_entry_t *fork, uint64_t off, uint32_t 
 
 static bool hfs_read_btree_node(hfs_btree_t *bt, uint32_t node)
 {
+    if (bt->node_size < 14u || bt->node_size > NAND_PAGE_BYTES)
+        return false;
     if (bt->cached_node == node)
         return true;
     if (!hfs_read_fork_exact(&bt->fork, (uint64_t)node * bt->node_size, bt->node_size, bt->buf)) {
+        bt->cached_node = 0xffff'ffffu;
+        return false;
+    }
+    if (be16(bt->buf + 10u) > (bt->node_size - 14u) / 2u) {
         bt->cached_node = 0xffff'ffffu;
         return false;
     }
@@ -1710,20 +1759,41 @@ static bool hfs_read_btree_node(hfs_btree_t *bt, uint32_t node)
     return true;
 }
 
-static const uint8_t *hfs_btree_rec(const hfs_btree_t *bt, uint32_t r, const uint8_t **kp_out)
+static const uint8_t *hfs_btree_rec(const hfs_btree_t *bt,
+                                    uint32_t r,
+                                    const uint8_t **kp_out,
+                                    uint32_t *klen_out,
+                                    uint32_t *rlen_out)
 {
-    uint16_t off = be16(bt->buf + bt->node_size - 2u - r * 2u);
+    if (bt->node_size < 14u || bt->node_size > NAND_PAGE_BYTES)
+        return nullptr;
+    uint32_t max_recs = (bt->node_size - 14u) / 2u;
+    if (r >= max_recs)
+        return nullptr;
+    uint32_t off = be16(bt->buf + bt->node_size - 2u - r * 2u);
+    if (off < 14u || off + 2u > bt->node_size)
+        return nullptr;
     const uint8_t *kp = bt->buf + off;
+    uint32_t klen = be16(kp);
+    if (klen > bt->node_size - off - 2u)
+        return nullptr;
+    uint32_t rec_off = (off + 2u + klen + 1u) & ~1u;
+    if (rec_off > bt->node_size)
+        return nullptr;
     if (kp_out != nullptr)
         *kp_out = kp;
-    return bt->buf + ((off + 2u + be16(kp) + 1u) & ~1u);
+    if (klen_out != nullptr)
+        *klen_out = klen;
+    if (rlen_out != nullptr)
+        *rlen_out = bt->node_size - rec_off;
+    return bt->buf + rec_off;
 }
 
 static uint32_t hfs_btree_find_leaf(hfs_btree_t *bt,
-                                    int (*cmp_key)(const uint8_t *kp, const void *ctx),
+                                    int (*cmp_key)(const uint8_t *kp, uint32_t klen, const void *ctx),
                                     const void *ctx)
 {
-    if (bt->root_node == 0u || bt->node_size == 0u || bt->node_size > NAND_PAGE_BYTES)
+    if (bt->root_node == 0u || bt->node_size < 14u || bt->node_size > NAND_PAGE_BYTES)
         return 0u;
     uint32_t cur = bt->root_node;
     for (uint32_t depth = 0u; depth < 16u; depth++) {
@@ -1742,15 +1812,21 @@ static uint32_t hfs_btree_find_leaf(hfs_btree_t *bt,
         while (lo < hi) {
             uint32_t mid = lo + ((hi - lo) >> 1);
             const uint8_t *kp = nullptr;
-            hfs_btree_rec(bt, mid, &kp);
-            if (cmp_key(kp, ctx) <= 0)
+            uint32_t klen = 0u;
+            if (hfs_btree_rec(bt, mid, &kp, &klen, nullptr) == nullptr)
+                return 0u;
+            if (cmp_key(kp, klen, ctx) <= 0)
                 lo = mid + 1u;
             else
                 hi = mid;
         }
         if (lo == 0u)
             return 0u;
-        uint32_t best_child = be32(hfs_btree_rec(bt, lo - 1u, nullptr));
+        uint32_t rlen = 0u;
+        const uint8_t *child_rec = hfs_btree_rec(bt, lo - 1u, nullptr, nullptr, &rlen);
+        if (child_rec == nullptr || rlen < 4u)
+            return 0u;
+        uint32_t best_child = be32(child_rec);
         if (best_child == 0u)
             return 0u;
         cur = best_child;
@@ -1758,8 +1834,10 @@ static uint32_t hfs_btree_find_leaf(hfs_btree_t *bt,
     return 0u;
 }
 
-static int hfs_cmp_ext_key(const uint8_t *kp, const void *ctx)
+static int hfs_cmp_ext_key(const uint8_t *kp, uint32_t klen, const void *ctx)
 {
+    if (klen < 10u)
+        return -1;
     const hfs_ext_key_t *k = (const hfs_ext_key_t *)ctx;
     uint32_t fid = be32(kp + 4u);
     if (fid != k->file_id)
@@ -1782,17 +1860,22 @@ static bool hfs_lookup_overflow_extent(uint32_t file_id,
     uint16_t num_recs = be16(g_hfs_ext.buf + 10u);
     for (uint16_t r = 0u; r < num_recs; r++) {
         const uint8_t *kp = nullptr;
-        const uint8_t *rec = hfs_btree_rec(&g_hfs_ext, r, &kp);
+        uint32_t klen = 0u, rlen = 0u;
+        const uint8_t *rec = hfs_btree_rec(&g_hfs_ext, r, &kp, &klen, &rlen);
+        if (rec == nullptr || klen < 10u || rlen < HFS_MAX_EXTENTS * 8u)
+            continue;
         if (kp[2] != 0u || be32(kp + 4u) != file_id)
             continue;
-        uint32_t acc = be32(kp + 8u);
+        uint64_t acc = be32(kp + 8u);
         for (uint32_t i = 0u; i < HFS_MAX_EXTENTS; i++) {
             uint32_t sb = be32(rec + i * 8u), bc = be32(rec + i * 8u + 4u);
             if (bc == 0u)
                 break;
-            if (file_blk >= acc && file_blk < acc + bc) {
+            if ((uint64_t)file_blk >= acc && (uint64_t)file_blk < acc + bc) {
+                if (acc > 0xffff'ffffull)
+                    return false;
                 *out_ext = (fs_extent_t){.start_block = sb, .block_count = bc};
-                *out_start_blk = acc;
+                *out_start_blk = (uint32_t)acc;
                 return true;
             }
             acc += bc;
@@ -1824,25 +1907,31 @@ static bool hfs_read_fork_range(uint32_t file_id,
     while (len > 0u) {
         uint32_t cur_blk = (uint32_t)(off / g_hfs_block_size);
         uint32_t in_blk = (uint32_t)(off % g_hfs_block_size);
+        uint64_t acc64 = 0ull;
         uint32_t acc = 0u;
         fs_extent_t ext = {};
         bool matched = false;
 
         for (uint32_t i = 0u; i < HFS_MAX_EXTENTS && extents[i].block_count != 0u; i++) {
-            if (cur_blk < acc + extents[i].block_count) {
+            if ((uint64_t)cur_blk < acc64 + extents[i].block_count) {
                 ext = extents[i];
+                acc = (uint32_t)acc64;
                 matched = true;
                 break;
             }
-            acc += extents[i].block_count;
+            acc64 += extents[i].block_count;
         }
         if (!matched &&
             (file_id == 3u || !hfs_lookup_overflow_extent(file_id, cur_blk, &ext, &acc)))
             return false;
 
+        if (cur_blk < acc || cur_blk - acc >= ext.block_count)
+            return false;
         uint32_t rel = cur_blk - acc;
-        uint64_t disk_off = (uint64_t)(ext.start_block + rel) * g_hfs_block_size + in_blk;
+        uint64_t disk_off = ((uint64_t)ext.start_block + rel) * g_hfs_block_size + in_blk;
         uint64_t avail = (uint64_t)(ext.block_count - rel) * g_hfs_block_size - in_blk;
+        if (avail == 0ull)
+            return false;
         uint32_t take = (avail > len) ? len : (uint32_t)avail;
         if (!hfs_read_part(disk_off, take, out))
             return false;
@@ -1889,6 +1978,8 @@ static uint16_t utf8_next_cp(const char *s, uint32_t len, uint32_t *idx)
 
 static void utf16be_to_utf8(const uint8_t *src_be, uint32_t u16_len, char *dst, uint32_t cap)
 {
+    if (cap == 0u)
+        return;
     uint32_t out = 0u;
     for (uint32_t i = 0u; i < u16_len && out + 1u < cap; i++) {
         uint16_t ch = be16(src_be + i * 2u);
@@ -1910,14 +2001,18 @@ static void utf16be_to_utf8(const uint8_t *src_be, uint32_t u16_len, char *dst, 
     dst[out] = '\0';
 }
 
-static int hfs_cmp_cat_key(const uint8_t *kp, const void *ctx)
+static int hfs_cmp_cat_key(const uint8_t *kp, uint32_t klen, const void *ctx)
 {
+    if (klen < 6u)
+        return -1;
     const hfs_cat_key_t *k = (const hfs_cat_key_t *)ctx;
     uint32_t k_pid = be32(kp + 2u);
     if (k_pid != k->pid)
         return (k_pid < k->pid) ? -1 : 1;
 
     uint16_t k_nlen = be16(kp + 6u);
+    if (6u + (uint32_t)k_nlen * 2u > klen)
+        return -1;
     uint32_t ki = 0u, ti = 0u;
     while (ki < k_nlen && ti < k->len) {
         uint16_t kc = hfs_fold_char(be16(kp + 8u + ki * 2u));
@@ -1931,11 +2026,15 @@ static int hfs_cmp_cat_key(const uint8_t *kp, const void *ctx)
     return (ki == k_nlen) ? -1 : 1;
 }
 
-static bool hfs_decode_cat_rec(const uint8_t *rec, hfs_entry_t *out)
+static bool hfs_decode_cat_rec(const uint8_t *rec, uint32_t rlen, hfs_entry_t *out)
 {
+    if (rec == nullptr || rlen < 2u)
+        return false;
     uint16_t rtype = be16(rec);
     memset_explicit(out, 0, (uint32_t)sizeof(*out));
     if (rtype == 1u) {
+        if (rlen < 0x2cu)
+            return false;
         out->type = FS_TYPE_DIR;
         out->id = be32(rec + 8u);
         out->valence = be32(rec + 4u);
@@ -1943,6 +2042,8 @@ static bool hfs_decode_cat_rec(const uint8_t *rec, hfs_entry_t *out)
         return true;
     }
     if (rtype == 2u) {
+        if (rlen < 0x58u + 0x50u)
+            return false;
         uint16_t mode = be16(rec + 0x2au);
         out->type = ((mode & 0xf000u) == 0xa000u) ? FS_TYPE_SYMLINK : FS_TYPE_FILE;
         out->mode = mode;
@@ -1952,7 +2053,7 @@ static bool hfs_decode_cat_rec(const uint8_t *rec, hfs_entry_t *out)
     return false;
 }
 
-static const uint8_t *hfs_cat_find_rec(const hfs_cat_key_t *key)
+static const uint8_t *hfs_cat_find_rec(const hfs_cat_key_t *key, uint32_t *out_rlen)
 {
     if (hfs_btree_find_leaf(&g_hfs_cat, hfs_cmp_cat_key, key) == 0u)
         return nullptr;
@@ -1961,10 +2062,16 @@ static const uint8_t *hfs_cat_find_rec(const hfs_cat_key_t *key)
     while (lo < hi) {
         uint32_t mid = lo + ((hi - lo) >> 1);
         const uint8_t *kp = nullptr;
-        const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, mid, &kp);
-        int cmp = hfs_cmp_cat_key(kp, key);
-        if (cmp == 0)
+        uint32_t klen = 0u, rlen = 0u;
+        const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, mid, &kp, &klen, &rlen);
+        if (rec == nullptr)
+            return nullptr;
+        int cmp = hfs_cmp_cat_key(kp, klen, key);
+        if (cmp == 0) {
+            if (out_rlen != nullptr)
+                *out_rlen = rlen;
             return rec;
+        }
         if (cmp < 0)
             lo = mid + 1u;
         else
@@ -1979,8 +2086,9 @@ static bool hfs_lookup_entry(uint32_t parent_id,
                              hfs_entry_t *out)
 {
     hfs_cat_key_t key = {name, parent_id, name_len};
-    const uint8_t *rec = hfs_cat_find_rec(&key);
-    return rec != nullptr && hfs_decode_cat_rec(rec, out);
+    uint32_t rlen = 0u;
+    const uint8_t *rec = hfs_cat_find_rec(&key, &rlen);
+    return rec != nullptr && hfs_decode_cat_rec(rec, rlen, out);
 }
 
 static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *out)
@@ -2015,6 +2123,7 @@ static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *ou
         while (g_path_work[pos] != '\0' && g_path_work[pos] != '/')
             pos++;
         uint32_t seg_len = pos - seg_start;
+        bool had_slash = (g_path_work[pos] == '/');
         while (g_path_work[pos] == '/')
             pos++;
         bool is_last = (g_path_work[pos] == '\0');
@@ -2024,8 +2133,10 @@ static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *ou
         if (seg_len == 2u && g_path_work[seg_start] == '.' && g_path_work[seg_start + 1u] == '.') {
             if (sp > 0u)
                 sp--;
+            memset_explicit(&cur, 0, (uint32_t)sizeof(cur));
             cur.id = dir_stack[sp];
             cur.type = FS_TYPE_DIR;
+            cur.mode = 0o40755u;
             continue;
         }
 
@@ -2042,6 +2153,10 @@ static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *ou
                     next.id, next.size, next.extents, 0ull, (uint32_t)next.size, target, &tlen) ||
                 tlen == 0u) {
                 return false;
+            }
+            for (uint32_t i = 0u; i < tlen; i++) {
+                if (target[i] == '\0')
+                    return false;
             }
 
             uint32_t rem_len = strlen(g_path_work + pos);
@@ -2078,6 +2193,8 @@ static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *ou
             dir_stack[++sp] = cur.id;
         }
         if (is_last) {
+            if (had_slash && cur.type != FS_TYPE_DIR)
+                return false;
             *out = cur;
             return true;
         }
@@ -2095,6 +2212,12 @@ static bool hfs_open_btree(const uint8_t *fork_raw, uint32_t id, hfs_btree_t *bt
         return false;
     bt->root_node = be32(hdr + 16u);
     bt->node_size = be16(hdr + 32u);
+    if (bt->node_size < 512u || bt->node_size > NAND_PAGE_BYTES ||
+        (bt->node_size & (bt->node_size - 1u)) != 0u) {
+        bt->root_node = 0u;
+        bt->node_size = 0u;
+        return false;
+    }
     return true;
 }
 
@@ -2104,7 +2227,7 @@ static bool hfs_read_vh(uint8_t vh[512], uint16_t *out_sig)
         return false;
     uint16_t sig = be16(vh);
     uint32_t bsz = be32(vh + 0x28u);
-    if ((sig != 0x482bu && sig != 0x4858u) || bsz == 0u)
+    if ((sig != 0x482bu && sig != 0x4858u) || bsz < 512u || (bsz & (bsz - 1u)) != 0u)
         return false;
     g_hfs_block_size = bsz;
     *out_sig = sig;
@@ -2122,19 +2245,21 @@ static bool hfs_open()
     if (g_jnl_blk_cnt > 0u && !hfs_read_vh(vh, &sig))
         return false;
 
-    hfs_open_btree(vh + 0xc0u, 3u, &g_hfs_ext, hdr_node);
-    if (!hfs_open_btree(vh + 0x110u, 4u, &g_hfs_cat, hdr_node) || g_hfs_cat.node_size == 0u ||
-        g_hfs_cat.node_size > NAND_PAGE_BYTES) {
+    if (!hfs_open_btree(vh + 0xc0u, 3u, &g_hfs_ext, hdr_node))
+        g_hfs_ext.root_node = 0u;
+    if (!hfs_open_btree(vh + 0x110u, 4u, &g_hfs_cat, hdr_node))
         return false;
-    }
     g_hfs_key_cmp = (sig == 0x482bu) ? 0xcfu : hdr_node[51u];
 
     memcpy(g_hfs_vol_name, "HFS+", 5u);
     hfs_cat_key_t root_key = {"", 2u, 0u};
-    const uint8_t *rec = hfs_cat_find_rec(&root_key);
-    if (rec != nullptr && be16(rec) == 3u)
-        utf16be_to_utf8(
-            rec + 10u, be16(rec + 8u), g_hfs_vol_name, (uint32_t)sizeof(g_hfs_vol_name));
+    uint32_t rlen = 0u;
+    const uint8_t *rec = hfs_cat_find_rec(&root_key, &rlen);
+    if (rec != nullptr && rlen >= 10u && be16(rec) == 3u) {
+        uint32_t nlen = be16(rec + 8u);
+        if (10u + nlen * 2u <= rlen)
+            utf16be_to_utf8(rec + 10u, nlen, g_hfs_vol_name, (uint32_t)sizeof(g_hfs_vol_name));
+    }
     return true;
 }
 
@@ -2151,7 +2276,10 @@ static bool fpart_read_special_block(uint32_t blk,
     uint32_t clean_pages = 0u, hw_errors = 0u;
 
     for (uint32_t pg = 0u; pg < pages_per_blk && clean_pages < 3u && hw_errors < 2u; pg++) {
-        uint32_t nand_page = blk * pages_per_blk + pg;
+        uint64_t np64 = (uint64_t)blk * pages_per_blk + pg;
+        if (np64 >= (1ull << 24))
+            break;
+        uint32_t nand_page = (uint32_t)np64;
         uint32_t st = fmi_read_sectors_raw(0u, nand_page, 8u, g_dma->scratch[0].b, g_dma->meta);
         if (st == FMI_READ_BLANK) {
             clean_pages++;
@@ -2244,6 +2372,8 @@ static bool fpart_try_syscfg_at(uint32_t blk, uint32_t pages_per_blk)
     uint32_t sh_size = le32(g_syscfg_buf + 0x04u);
     uint32_t sh_max = le32(g_syscfg_buf + 0x08u);
     uint32_t key_cnt = le32(g_syscfg_buf + 0x14u);
+    if (sh_max > 0u && sh_max < SYSCFG_HDR_SIZE)
+        return false;
     if (sh_max > 0u && sh_max < got)
         got = sh_max;
     if (sh_size < SYSCFG_HDR_SIZE || key_cnt == 0u ||
@@ -2542,17 +2672,25 @@ bool fs_dir_next(fs_dir_t *dir, fs_dir_entry_t *out)
     if (!g_fs_ready || dir == nullptr || !dir->started || dir->done || out == nullptr)
         return false;
 
-    while (dir->cur_node != 0u) {
-        if (!hfs_read_btree_node(&g_hfs_cat, dir->cur_node))
+    uint32_t visited_nodes = 0u;
+    while (dir->cur_node != 0u && visited_nodes < 4096u) {
+        if (!hfs_read_btree_node(&g_hfs_cat, dir->cur_node) || g_hfs_cat.buf[8] != 0xffu)
             break;
         if (dir->cur_rec >= be16(g_hfs_cat.buf + 10u)) {
-            dir->cur_node = be32(g_hfs_cat.buf + 0u);
+            uint32_t next_node = be32(g_hfs_cat.buf + 0u);
+            if (next_node == dir->cur_node)
+                break;
+            dir->cur_node = next_node;
             dir->cur_rec = 0u;
+            visited_nodes++;
             continue;
         }
 
         const uint8_t *kp = nullptr;
-        const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, dir->cur_rec++, &kp);
+        uint32_t klen = 0u, rlen = 0u;
+        const uint8_t *rec = hfs_btree_rec(&g_hfs_cat, dir->cur_rec++, &kp, &klen, &rlen);
+        if (rec == nullptr || klen < 6u)
+            continue;
         uint32_t k_pid = be32(kp + 2u);
         if (k_pid < dir->dir_id)
             continue;
@@ -2560,11 +2698,14 @@ bool fs_dir_next(fs_dir_t *dir, fs_dir_entry_t *out)
             break;
 
         hfs_entry_t ent;
-        if (!hfs_decode_cat_rec(rec, &ent))
+        if (!hfs_decode_cat_rec(rec, rlen, &ent))
             continue;
 
+        uint32_t nlen = be16(kp + 6u);
+        if (6u + nlen * 2u > klen)
+            continue;
         memset_explicit(out, 0, (uint32_t)sizeof(*out));
-        utf16be_to_utf8(kp + 8u, be16(kp + 6u), out->name, (uint32_t)sizeof(out->name));
+        utf16be_to_utf8(kp + 8u, nlen, out->name, (uint32_t)sizeof(out->name));
         out->parent_id = k_pid;
         out->file_id = ent.id;
         out->mode = ent.mode;

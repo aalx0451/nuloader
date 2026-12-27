@@ -19,7 +19,7 @@ size_t strlcat(char *dst, const char *src, size_t size);
 
 // __aeabi_memcpy
 [[gnu::always_inline]]
-static inline void memcpy(void *restrict dst, const void *restrict src, size_t n)
+static inline void *memcpy(void *restrict dst, const void *restrict src, size_t n)
 {
-    __builtin_memcpy(dst, src, n);
+    return __builtin_memcpy(dst, src, n);
 }
