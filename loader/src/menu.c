@@ -33,6 +33,12 @@ static void menu_clear_line(uint32_t row0)
     io_clear_line(row0);
 }
 
+static inline void menu_putc_safe(char c)
+{
+    uint8_t u = (uint8_t)c;
+    putc_raw((u < 0x20u || u >= 0x7fu) ? '?' : c);
+}
+
 static void menu_print_centered(uint32_t row0, const char *s, uint32_t fg, uint32_t bg)
 {
     menu_clear_line(row0);
@@ -42,7 +48,7 @@ static void menu_print_centered(uint32_t row0, const char *s, uint32_t fg, uint3
     menu_move(row0, (MENU_COLS - len) / 2u);
     io_set_color(fg, bg);
     for (uint32_t i = 0u; i < len; i++)
-        putc_raw(s[i]);
+        menu_putc_safe(s[i]);
     io_flush();
 }
 
@@ -61,7 +67,7 @@ static void menu_draw_entry(uint32_t base_row,
     menu_move(base_row + idx, box_col);
     io_set_color(selected ? MENU_SEL_FG : MENU_UNSEL_FG, selected ? MENU_SEL_BG : MENU_UNSEL_BG);
 
-    uint32_t inner = box_w - 4u;
+    uint32_t inner = (box_w > 4u) ? (box_w - 4u) : 0u;
     uint32_t tlen = (uint32_t)strlen(e->title);
     if (tlen > inner)
         tlen = inner;
@@ -69,7 +75,7 @@ static void menu_draw_entry(uint32_t base_row,
     putc_raw(' ');
     putc_raw(' ');
     for (uint32_t i = 0u; i < tlen; i++)
-        putc_raw(e->title[i]);
+        menu_putc_safe(e->title[i]);
     for (uint32_t i = tlen; i < inner + 2u; i++)
         putc_raw(' ');
     io_flush();
@@ -273,7 +279,7 @@ uint32_t menu_run(const loader_cfg_t *cfg,
                   uint32_t default_idx,
                   bool allow_autoboot)
 {
-    if (count == 0u)
+    if (cfg == nullptr || entries == nullptr || count == 0u)
         return 0u;
 
     uint32_t selected = (default_idx < count) ? default_idx : 0u;
@@ -341,21 +347,22 @@ uint32_t menu_run(const loader_cfg_t *cfg,
                 autoboot = false;
                 menu_draw_status(status_row, false, 0u, &entries[selected]);
             }
-            uint32_t held_ms = 0u;
-            while (btn_pressed(BTN_POWER) && held_ms < POWER_EDIT_MS) {
-                io_delay_us(POLL_US);
-                held_ms++;
+            if (cfg->editor && menu_entry_editable(&entries[selected])) {
+                uint32_t held_ms = 0u;
+                while (btn_pressed(BTN_POWER) && held_ms < POWER_EDIT_MS) {
+                    io_delay_us(POLL_US);
+                    held_ms++;
+                }
+                if (held_ms >= POWER_EDIT_MS) {
+                    menu_edit_bootargs(&entries[selected]);
+                    prev_up = btn_pressed(BTN_VOL_UP);
+                    prev_dn = btn_pressed(BTN_VOL_DOWN);
+                    full_redraw = true;
+                    continue;
+                }
             }
-            if (held_ms >= POWER_EDIT_MS && cfg->editor &&
-                menu_entry_editable(&entries[selected])) {
-                menu_edit_bootargs(&entries[selected]);
-                prev_up = btn_pressed(BTN_VOL_UP);
-                prev_dn = btn_pressed(BTN_VOL_DOWN);
-                full_redraw = true;
-            } else {
-                btn_wait_release(BTN_POWER);
-                return selected;
-            }
+            btn_wait_release(BTN_POWER);
+            return selected;
         }
     }
 }

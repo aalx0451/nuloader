@@ -26,8 +26,10 @@ static bool cfg_match_any(const char *s, const char *const *words, size_t n)
 
 static bool cfg_ends_with_ci(const char *s, const char *suffix)
 {
-    size_t sl = (s != nullptr) ? strlen(s) : 0u;
-    size_t xl = (suffix != nullptr) ? strlen(suffix) : 0u;
+    if (s == nullptr || suffix == nullptr)
+        return false;
+    size_t sl = strlen(s);
+    size_t xl = strlen(suffix);
     return sl >= xl && !strcasecmp(s + (sl - xl), suffix);
 }
 
@@ -151,6 +153,7 @@ static void cfg_parse_global(loader_cfg_t *cfg)
     char *cur = g_cfg_buf, *key = nullptr, *val = nullptr;
     while (cfg_next_kv(&cur, &key, &val)) {
         if (cfg_is(key, "default")) {
+            cfg_unquote_inplace(val);
             strlcpy(cfg->default_id, val, (uint32_t)sizeof(cfg->default_id));
         } else if (cfg_is(key, "timeout")) {
             uint32_t t = 0u;
@@ -166,6 +169,8 @@ static void cfg_parse_global(loader_cfg_t *cfg)
 
 static bool cfg_parse_entry(const char *filename, const char *full_path, boot_entry_t *out)
 {
+    if (filename == nullptr || full_path == nullptr || out == nullptr)
+        return false;
     if (!cfg_read_text(full_path))
         return false;
 
@@ -173,8 +178,8 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
     out->type = BOOT_TYPE_RAW;
     strlcpy(out->id, filename, (uint32_t)sizeof(out->id));
 
-    size_t fn_len = (filename != nullptr) ? strlen(filename) : 0u;
-    size_t stem_len = (fn_len > 5u) ? (fn_len - 5u) : fn_len;
+    size_t fn_len = strlen(filename);
+    size_t stem_len = (fn_len > 5u && cfg_ends_with_ci(filename, ".conf")) ? (fn_len - 5u) : fn_len;
     if (stem_len >= sizeof(out->title))
         stem_len = sizeof(out->title) - 1u;
     memcpy(out->title, filename, stem_len);
@@ -183,6 +188,7 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
     char *cur = g_cfg_buf, *key = nullptr, *val = nullptr;
     while (cfg_next_kv(&cur, &key, &val)) {
         if (cfg_is(key, "title")) {
+            cfg_unquote_inplace(val);
             if (val[0] != '\0')
                 strlcpy(out->title, val, (uint32_t)sizeof(out->title));
         } else if (cfg_is(key, "type")) {
@@ -194,13 +200,18 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
                 out->type = BOOT_TYPE_DFU;
             else if (cfg_is(val, "recovery", "ibec"))
                 out->type = BOOT_TYPE_RECOVERY;
+            else if (cfg_is(val, "reboot"))
+                out->type = BOOT_TYPE_REBOOT;
             else
                 out->type = BOOT_TYPE_UNKNOWN;
         } else if (cfg_is(key, "kernel", "bin")) {
+            cfg_unquote_inplace(val);
             strlcpy(out->kernel, val, (uint32_t)sizeof(out->kernel));
         } else if (cfg_is(key, "devicetree", "device-tree", "dt")) {
+            cfg_unquote_inplace(val);
             strlcpy(out->devicetree, val, (uint32_t)sizeof(out->devicetree));
         } else if (cfg_is(key, "ramdisk", "initrd")) {
+            cfg_unquote_inplace(val);
             strlcpy(out->ramdisk, val, (uint32_t)sizeof(out->ramdisk));
         } else if (cfg_is(key, "options", "bootargs")) {
             strlcpy(out->bootargs, val, (uint32_t)sizeof(out->bootargs));
@@ -208,9 +219,17 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
             cfg_unquote_inplace(val);
             strlcpy(out->splash, val, (uint32_t)sizeof(out->splash));
         } else if (cfg_is(key, "load_addr", "load-addr", "loadaddr")) {
-            out->has_load_addr = cfg_parse_u32(val, &out->load_addr);
+            uint32_t v = 0u;
+            if (cfg_parse_u32(val, &v)) {
+                out->load_addr = v;
+                out->has_load_addr = true;
+            }
         } else if (cfg_is(key, "entry", "entry_addr", "entry-addr")) {
-            out->has_entry_addr = cfg_parse_u32(val, &out->entry_addr);
+            uint32_t v = 0u;
+            if (cfg_parse_u32(val, &v)) {
+                out->entry_addr = v;
+                out->has_entry_addr = true;
+            }
         } else if (cfg_is(key, "quiesce_display", "quiesce-display")) {
             bool b = false;
             if (cfg_parse_bool(val, &b)) {
@@ -227,12 +246,15 @@ static bool cfg_parse_entry(const char *filename, const char *full_path, boot_en
     if (!out->has_quiesce_display)
         out->quiesce_display = (out->type == BOOT_TYPE_RAW);
 
-    return out->type == BOOT_TYPE_DFU || out->type == BOOT_TYPE_RECOVERY || out->kernel[0] != '\0';
+    if (out->type == BOOT_TYPE_UNKNOWN)
+        return false;
+    return out->type == BOOT_TYPE_DFU || out->type == BOOT_TYPE_RECOVERY ||
+           out->type == BOOT_TYPE_REBOOT || out->kernel[0] != '\0';
 }
 
 static bool cfg_id_matches(const boot_entry_t *e, const char *pattern)
 {
-    if (pattern[0] == '\0')
+    if (e == nullptr || pattern == nullptr || pattern[0] == '\0')
         return false;
     if (!strcasecmp(e->id, pattern) || !strcasecmp(e->title, pattern))
         return true;
@@ -254,6 +276,8 @@ void config_load_all(loader_cfg_t *cfg,
                      uint32_t *out_count,
                      uint32_t *out_default_idx)
 {
+    if (cfg == nullptr || entries == nullptr || out_count == nullptr || out_default_idx == nullptr)
+        return;
     memset_explicit(cfg, 0, (uint32_t)sizeof(*cfg));
     cfg->timeout_sec = 5u;
     cfg->editor = true;
