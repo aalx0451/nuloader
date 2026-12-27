@@ -26,10 +26,19 @@ typedef struct {
                                 bool *ok,
                                 uint8_t *err_code,
                                 void *ctx);
-    void (*on_dfu_eof)(void *ctx);
+    bool (*on_dfu_eof)(void *ctx);
     uint8_t (*on_dfu_getstatus)(uint32_t *poll_ms, uint8_t *out_status, void *ctx);
     uint8_t (*on_dfu_getstate)(void *ctx);
     void (*on_dfu_reset_state)(bool abort, void *ctx);
+    bool (*on_string_req)(uint8_t idx,
+                          uint16_t lang_id,
+                          uint16_t w_len,
+                          const char **override_str,
+                          void *ctx);
+    void (*on_dfu_partial_abort)(const uint8_t *data,
+                                 uint32_t got,
+                                 uint32_t expected,
+                                 void *ctx);
     void (*on_bus_reset)(void *ctx);
     void (*on_event)(const char *msg, void *ctx);
 } usb_callbacks_t;

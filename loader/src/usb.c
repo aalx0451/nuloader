@@ -130,7 +130,7 @@ typedef struct {
     uint8_t pad[2];
 } usb_state_t;
 
-static_assert(sizeof(usb_state_t) == 184u, "usb_state_t padding check");
+static_assert(sizeof(usb_state_t) == 192u, "usb_state_t padding check");
 
 typedef struct {
     uint8_t ep0_rx[EP0_MPS];
@@ -609,12 +609,27 @@ static void handle_standard_setup(uint8_t bm_req,
 
     if (d2h) {
         switch (b_req) {
-        case REQ_GET_DESCRIPTOR:
+        case REQ_GET_DESCRIPTOR: {
+            const char *str_override = nullptr;
+            if (g_usb.mode == USB_MODE_DFU && (w_val >> 8) == DT_STRING &&
+                g_usb.cb.on_string_req != nullptr) {
+                if (!g_usb.cb.on_string_req(
+                        (uint8_t)(w_val & 0xffu), w_idx, w_len, &str_override, g_usb.ctx)) {
+                    otg_ep0_stall();
+                    return;
+                }
+            }
+            if (str_override != nullptr) {
+                send_string_desc(str_override, w_len);
+                g_usb.ep0_out_data_phase = true;
+                return;
+            }
             if (handle_get_descriptor(w_val, w_len)) {
                 g_usb.ep0_out_data_phase = true;
                 return;
             }
             break;
+        }
         case REQ_GET_CONFIGURATION:
             otg_ep0_send(&g_usb.active_cfg, 1u, w_len);
             g_usb.ep0_out_data_phase = true;
@@ -747,10 +762,12 @@ static void handle_dfu_setup(uint8_t bm_req, uint8_t b_req, uint16_t w_len)
     if (!d2h) {
         if (b_req == 1u) {
             if (w_len == 0u) {
-                if (g_usb.cb.on_dfu_eof != nullptr)
-                    g_usb.cb.on_dfu_eof(g_usb.ctx);
+                bool ok = (g_usb.cb.on_dfu_eof == nullptr) || g_usb.cb.on_dfu_eof(g_usb.ctx);
                 g_usb.ep0_out_data_phase = false;
-                otg_ep0_send_zlp();
+                if (ok)
+                    otg_ep0_send_zlp();
+                else
+                    otg_ep0_stall();
                 return;
             }
             bool ok = false;
@@ -972,6 +989,17 @@ static void otg_handle_out_ep(uint32_t ep)
         }
         if ((doepint & DWC_DOEP_SETUP) != 0u && g_usb.setup_valid) {
             g_usb.setup_valid = false;
+            if (g_usb.ep0_out_kind == EP0_OUT_DFU && g_usb.ep0_out_got > 0u &&
+                g_usb.ep0_out_got < g_usb.ep0_out_expected &&
+                g_usb.cb.on_dfu_partial_abort != nullptr) {
+                g_usb.cb.on_dfu_partial_abort(
+                    g_ep0_out_accum, g_usb.ep0_out_got, g_usb.ep0_out_expected, g_usb.ctx);
+            }
+            if (g_usb.ep0_out_kind != EP0_OUT_NONE) {
+                g_usb.ep0_out_kind = EP0_OUT_NONE;
+                g_usb.ep0_out_expected = g_usb.ep0_out_got = 0u;
+                g_usb.ep0_out_data_phase = false;
+            }
             otg_handle_setup(g_usb.setup_buf);
         } else if (is_data) {
             uint32_t rem = otg_rd(USBOTG_REG_DOEPTSIZ(0u)) & 0x7fu;

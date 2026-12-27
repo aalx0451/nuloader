@@ -80,7 +80,16 @@ typedef struct {
 
 static_assert(sizeof(usb_session_ctx_t) == 604u, "usb_session_ctx_t padding check");
 
+typedef struct {
+    uint32_t spray_hits;
+    bool blocked;
+    bool reported;
+    bool last_cable;
+    uint8_t pad;
+} checkm8_guard_t;
+
 static usb_session_ctx_t g_ctx;
+static checkm8_guard_t g_cm8;
 static macho_image_t g_pending_img;
 [[gnu::section(".noinit")]] static env_slot_t g_env[ENV_CAP];
 [[gnu::section(".noinit")]] static uint8_t g_lzss_win[4096u + 17u];
@@ -408,6 +417,68 @@ static bool decompress_complzss(const uint8_t *src,
     return true;
 }
 
+static bool mem_contains(const uint8_t *buf, uint32_t len, const uint8_t *pat, uint32_t pat_len)
+{
+    if (pat_len == 0u || len < pat_len)
+        return false;
+    uint32_t limit = len - pat_len;
+    for (uint32_t i = 0u; i <= limit; i++) {
+        if (buf[i] == pat[0] && memcmp(buf + i, pat, pat_len) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool is_all_byte(const uint8_t *buf, uint32_t len, uint8_t val)
+{
+    if (len == 0u)
+        return false;
+    for (uint32_t i = 0u; i < len; i++) {
+        if (buf[i] != val)
+            return false;
+    }
+    return true;
+}
+
+static bool is_legit_img_hdr(const uint8_t *buf, uint32_t len)
+{
+    if (len < 4u)
+        return false;
+    uint32_t w0 = le32(buf);
+    return w0 == 0x496d'6733u || w0 == 0xe59f'f018u;
+}
+
+static bool has_checkm8_sig(const uint8_t *buf, uint32_t len)
+{
+    static constexpr uint8_t SIG_TAG[] = {'D', ':', '[', 'c', 'h', 'e', 'c', 'k', 'm', '8', ']'};
+    static constexpr uint8_t SIG_CMDS[] = {'c', 'e', 'x', 'e', 'e', 'n', 'o', 'd', 'c', 'm', 'e', 'm'};
+    static constexpr uint8_t SIG_PROLOG[] = {0x00u, 0x40u, 0xa0u, 0xe3u, 0xf0u, 0x40u, 0x2du, 0xe9u};
+
+    return mem_contains(buf, len, SIG_TAG, (uint32_t)sizeof(SIG_TAG)) ||
+           mem_contains(buf, len, SIG_CMDS, (uint32_t)sizeof(SIG_CMDS)) ||
+           mem_contains(buf, len, SIG_PROLOG, (uint32_t)sizeof(SIG_PROLOG));
+}
+
+static bool is_checkm8_payload(const uint8_t *buf, uint32_t len)
+{
+    if (buf == nullptr || len == 0u || is_legit_img_hdr(buf, len))
+        return false;
+    if (len >= 32u && is_all_byte(buf, len, 0xccu))
+        return true;
+    if (len <= 4096u && has_checkm8_sig(buf, len))
+        return true;
+    return false;
+}
+
+static void report_checkm8()
+{
+    g_cm8.blocked = true;
+    if (!g_cm8.reported) {
+        g_cm8.reported = true;
+        log_err("too low elo to checkm8 nuloader");
+    }
+}
+
 static bool prepare_raw_payload(uint32_t src,
                                 uint32_t len,
                                 exec_params_t *out_params,
@@ -419,6 +490,11 @@ static bool prepare_raw_payload(uint32_t src,
         return false;
     }
     const uint8_t *p = (const uint8_t *)(uintptr_t)src;
+    if (is_checkm8_payload(p, len)) {
+        report_checkm8();
+        *out_err = nullptr;
+        return false;
+    }
     if (len >= 16u && p[len - 8u] == 'U' && p[len - 7u] == 'F' && p[len - 6u] == 'D' &&
         p[len - 5u] == 16u) {
         len -= 16u;
@@ -490,10 +566,15 @@ static bool pick_region(uint32_t size,
 // DFU callbacks
 static void dfu_cb_reset_state(bool abort, [[maybe_unused]] void *ctx)
 {
-    g_ctx.dfu_status = DFU_ERR_OK;
-    g_ctx.dfu_state = DFU_ST_IDLE;
     g_ctx.total_rx = 0u;
     g_ctx.dfu_rx_started = false;
+    if (g_cm8.blocked) {
+        g_ctx.dfu_status = DFU_ERR_STALLEDPKT;
+        g_ctx.dfu_state = DFU_ST_ERROR;
+        return;
+    }
+    g_ctx.dfu_status = DFU_ERR_OK;
+    g_ctx.dfu_state = DFU_ST_IDLE;
     puts(abort ? "dfu: abort" : "dfu: clear status");
 }
 
@@ -502,6 +583,12 @@ static void dfu_cb_dnload_start(uint32_t len,
                                 uint8_t *err_code,
                                 [[maybe_unused]] void *ctx)
 {
+    if (g_cm8.blocked) {
+        g_ctx.dfu_status = *err_code = DFU_ERR_STALLEDPKT;
+        g_ctx.dfu_state = DFU_ST_ERROR;
+        *ok = false;
+        return;
+    }
     if (len > DFU_XFER_SIZE) {
         g_ctx.dfu_status = *err_code = DFU_ERR_STALLEDPKT;
         g_ctx.dfu_state = DFU_ST_ERROR;
@@ -530,6 +617,27 @@ static void dfu_cb_dnload_chunk(const uint8_t *data,
                                 uint8_t *err_code,
                                 [[maybe_unused]] void *ctx)
 {
+    if (g_ctx.total_rx == 0u) {
+        if (is_checkm8_payload(data, len)) {
+            report_checkm8();
+            g_ctx.dfu_status = *err_code = DFU_ERR_STALLEDPKT;
+            g_ctx.dfu_state = DFU_ST_ERROR;
+            *ok = false;
+            return;
+        }
+        if (g_cm8.blocked) {
+            if (is_legit_img_hdr(data, len)) {
+                g_cm8.blocked = false;
+                g_cm8.reported = false;
+                g_cm8.spray_hits = 0u;
+            } else {
+                g_ctx.dfu_status = *err_code = DFU_ERR_STALLEDPKT;
+                g_ctx.dfu_state = DFU_ST_ERROR;
+                *ok = false;
+                return;
+            }
+        }
+    }
     if (g_ctx.total_rx + len > g_ctx.rx_cap) {
         g_ctx.dfu_status = *err_code = DFU_ERR_ADDRESS;
         g_ctx.dfu_state = DFU_ST_ERROR;
@@ -543,11 +651,58 @@ static void dfu_cb_dnload_chunk(const uint8_t *data,
     *ok = true;
 }
 
-static void dfu_cb_eof([[maybe_unused]] void *ctx)
+static bool dfu_cb_string_req(uint8_t idx,
+                              uint16_t lang_id,
+                              uint16_t w_len,
+                              const char **override_str,
+                              [[maybe_unused]] void *ctx)
 {
+    /* checkm8 A5 heap spray sends repeated DT_STRING requests with wIndex=0x040a, wLen=0x80/0x81/0xc0/0xc1 */
+    if (lang_id == 0x040au &&
+        (w_len == 0x0080u || w_len == 0x0081u || w_len == 0x00c0u || w_len == 0x00c1u)) {
+        if (g_cm8.spray_hits < 0xffffu)
+            g_cm8.spray_hits++;
+        if (g_cm8.spray_hits >= 8u)
+            report_checkm8();
+    }
+    if (g_cm8.blocked) {
+        if (lang_id == 0x040au)
+            return false;
+        if (idx == 4u && override_str != nullptr)
+            *override_str = "error: too low elo";
+    }
+    return true;
+}
+
+static void dfu_cb_partial_abort(const uint8_t *data,
+                                 uint32_t got,
+                                 uint32_t expected,
+                                 [[maybe_unused]] void *ctx)
+{
+    if (got >= 16u && is_all_byte(data, got, 0xccu)) {
+        report_checkm8();
+        return;
+    }
+    if (has_checkm8_sig(data, got)) {
+        report_checkm8();
+        return;
+    }
+    if (g_cm8.spray_hits >= 4u && got >= 16u && got < expected) {
+        report_checkm8();
+    }
+}
+
+static bool dfu_cb_eof([[maybe_unused]] void *ctx)
+{
+    if (g_cm8.blocked) {
+        g_ctx.dfu_status = DFU_ERR_STALLEDPKT;
+        g_ctx.dfu_state = DFU_ST_ERROR;
+        return false;
+    }
     g_ctx.dfu_status = DFU_ERR_OK;
     g_ctx.dfu_state = DFU_ST_MANIFEST_SYNC;
     printf("\x1b[32mdfu: received %u bytes\x1b[0m\n", g_ctx.total_rx);
+    return true;
 }
 
 static uint8_t dfu_cb_getstatus(uint32_t *poll_ms, uint8_t *out_status, [[maybe_unused]] void *ctx)
@@ -1293,6 +1448,13 @@ static bool run_usb_loop(bool is_recovery)
     for (;;) {
         usb_poll();
 
+        if (!is_recovery) {
+            bool cable = usb_cable_connected();
+            if (g_cm8.last_cable && !cable)
+                memset_explicit(&g_cm8, 0, (uint32_t)sizeof(g_cm8));
+            g_cm8.last_cable = cable;
+        }
+
         if (!is_recovery && g_ctx.dfu_done) {
             exec_params_t params = {};
             uint32_t tramp = 0u;
@@ -1302,8 +1464,11 @@ static bool run_usb_loop(bool is_recovery)
                 timer_delay_us(50'000u);
                 launch_raw_payload(&params, tramp);
             }
-            log_err((err != nullptr) ? err : "payload launch failed");
-            g_ctx.dfu_status = DFU_ERR_ADDRESS;
+            if (err != nullptr)
+                log_err(err);
+            else if (!g_cm8.reported)
+                log_err("payload launch failed");
+            g_ctx.dfu_status = g_cm8.blocked ? DFU_ERR_STALLEDPKT : DFU_ERR_ADDRESS;
             g_ctx.dfu_state = DFU_ST_ERROR;
             g_ctx.dfu_done = false;
         }
@@ -1364,6 +1529,7 @@ static void pick_first_region(const uint32_t *sizes,
 bool dfu_boot()
 {
     memset_explicit(&g_ctx, 0, (uint32_t)sizeof(g_ctx));
+    memset_explicit(&g_cm8, 0, (uint32_t)sizeof(g_cm8));
     g_ctx.dfu_state = DFU_ST_IDLE;
     g_ctx.dfu_status = DFU_ERR_OK;
 
@@ -1390,11 +1556,14 @@ bool dfu_boot()
         .on_dfu_getstatus = dfu_cb_getstatus,
         .on_dfu_getstate = dfu_cb_getstate,
         .on_dfu_reset_state = dfu_cb_reset_state,
+        .on_string_req = dfu_cb_string_req,
+        .on_dfu_partial_abort = dfu_cb_partial_abort,
         .on_bus_reset = dfu_cb_bus_reset,
         .on_event = common_cb_event,
     };
     usb_init(USB_MODE_DFU, g_serial_str, g_nonce_str, &DFU_CBS, nullptr);
-    puts(usb_cable_connected() ? "usb: waiting for host" : "usb: waiting for cable");
+    g_cm8.last_cable = usb_cable_connected();
+    puts(g_cm8.last_cable ? "usb: waiting for host" : "usb: waiting for cable");
     return run_usb_loop(false);
 }
 
