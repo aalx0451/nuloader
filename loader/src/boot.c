@@ -7,6 +7,7 @@
 #include <io.h>
 #include <macho.h>
 #include <mmio.h>
+#include <mmu.h>
 #include <pmgr.h>
 #include <usb.h>
 
@@ -81,6 +82,9 @@ static_assert(sizeof(xnu_boot_args_t) == 0x138u, "xnu_boot_args_t size mismatch"
 static void quiesce_miu_and_pl310()
 {
     if (mmio_read32(PL310_BASE + PL310_REG_CTRL) & 1u) {
+        // Drain and disable L1 D-cache before cleaning/disabling PL310 so dirty lines reach DRAM.
+        mmu_dcache_disable_and_clean_all();
+
         uint32_t way_mask =
             (mmio_read32(PL310_BASE + PL310_REG_TYPE) & (1u << 18)) ? 0xffffu : 0x00ffu;
 
@@ -597,7 +601,7 @@ static bool boot_xnu(const boot_entry_t *entry)
     defer {
         if (rd_fp != nullptr)
             io_fs_close(rd_fp);
-    };
+    }
     if (entry->ramdisk[0] != '\0') {
         if (!io_fs_open(&rd_file, entry->ramdisk) || rd_file.size == 0ull ||
             rd_file.size > MAX_IMAGE_SIZE) {

@@ -110,6 +110,41 @@ void mmu_init()
                      : "r0", "r1", "cc", "memory");
 }
 
+void mmu_dcache_disable_and_clean_all()
+{
+    __asm__ volatile("mrc p15, 0, r0, c1, c0, 0\n"
+                     "tst r0, #4\n"
+                     "beq 3f\n"
+                     "bic r0, r0, #4\n"
+                     "mcr p15, 0, r0, c1, c0, 0\n"
+                     "dsb sy\n"
+                     "isb\n"
+                     "mov r1, #0\n"
+                     "mcr p15, 2, r1, c0, c0, 0\n"
+                     "isb\n"
+                     "mrc p15, 1, r1, c0, c0, 0\n"
+                     "and r2, r1, #7\n"
+                     "add r2, r2, #4\n"
+                     "ubfx r3, r1, #3, #10\n"
+                     "clz r4, r3\n"
+                     "ubfx r5, r1, #13, #15\n"
+                     "1: mov r6, r5\n"
+                     "2: lsl r12, r3, r4\n"
+                     "lsl r1, r6, r2\n"
+                     "orr r12, r12, r1\n"
+                     "mcr p15, 0, r12, c7, c14, 2\n"
+                     "subs r6, r6, #1\n"
+                     "bge 2b\n"
+                     "subs r3, r3, #1\n"
+                     "bge 1b\n"
+                     "dsb sy\n"
+                     "isb\n"
+                     "3:\n"
+                     :
+                     :
+                     : "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r12", "cc", "memory");
+}
+
 void mmu_dcache_clean_range(const void *addr, uint32_t len)
 {
     if (len == 0u)

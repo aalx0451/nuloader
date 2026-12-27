@@ -59,8 +59,9 @@ static bool m_read_src(fs_file_t *f, const uint8_t *mem, uint32_t off, void *dst
 
 static bool is_pagezero_seg(const uint8_t *segname)
 {
-    static constexpr char PZ[10] = "__PAGEZERO";
-    return memcmp(segname, PZ, sizeof(PZ)) == 0 && segname[sizeof(PZ)] == '\0';
+    static constexpr char PZ[] = "__PAGEZERO";
+    constexpr size_t PZ_LEN = sizeof(PZ) - 1u;
+    return memcmp(segname, PZ, PZ_LEN) == 0 && segname[PZ_LEN] == '\0';
 }
 
 static bool macho_load_common(fs_file_t *f,
