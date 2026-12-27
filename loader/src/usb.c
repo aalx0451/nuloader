@@ -1,4 +1,3 @@
-#include <config.h>
 #include <hw_regs.h>
 #include <mmio.h>
 #include <mmu.h>
@@ -1000,6 +999,8 @@ static void otg_handle_out_ep(uint32_t ep)
                 g_usb.ep0_out_expected = g_usb.ep0_out_got = 0u;
                 g_usb.ep0_out_data_phase = false;
             }
+            g_usb.ep0_tx_active = false;
+            g_usb.ep0_tx_need_zlp = false;
             otg_handle_setup(g_usb.setup_buf);
         } else if (is_data) {
             uint32_t rem = otg_rd(USBOTG_REG_DOEPTSIZ(0u)) & 0x7fu;
@@ -1011,7 +1012,9 @@ static void otg_handle_out_ep(uint32_t ep)
     }
 
     if (ep == 2u && (doepint & DWC_DOEP_XFERCOMPL) != 0u && g_usb.serial_active) {
-        uint32_t got = bulk_mps() - (otg_rd(USBOTG_REG_DOEPTSIZ(2u)) & 0x7ffffu);
+        uint32_t mps = bulk_mps();
+        uint32_t rem = otg_rd(USBOTG_REG_DOEPTSIZ(2u)) & 0x7ffffu;
+        uint32_t got = (rem <= mps) ? (mps - rem) : 0u;
         if (got > 0u) {
             mmu_dcache_invalidate_range(g_usb.ep2_rx_buf, (got + 63u) & ~63u);
             if (g_usb.cb.on_serial_rx != nullptr)
@@ -1023,7 +1026,8 @@ static void otg_handle_out_ep(uint32_t ep)
 
     if (ep == 4u && (doepint & DWC_DOEP_XFERCOMPL) != 0u && g_usb.bulk_rx_active) {
         uint32_t mps = bulk_mps(), tsiz = otg_rd(USBOTG_REG_DOEPTSIZ(4u));
-        uint32_t got = g_usb.bulk_rx_chunk - (tsiz & 0x7ffffu);
+        uint32_t rem = tsiz & 0x7ffffu;
+        uint32_t got = (rem <= g_usb.bulk_rx_chunk) ? (g_usb.bulk_rx_chunk - rem) : 0u;
         if (got > 0u) {
             mmu_dcache_invalidate_range((void *)(uintptr_t)(g_usb.bulk_rx_base + g_usb.bulk_rx_got),
                                         (got + 63u) & ~63u);
@@ -1034,8 +1038,10 @@ static void otg_handle_out_ep(uint32_t ep)
         bool done = (got == 0u) || (got < g_usb.bulk_rx_chunk && mod != 0u) ||
                     (g_usb.bulk_rx_got >= g_usb.bulk_rx_cap);
         if (!done && mod == 0u) {
-            uint32_t pkts_used = g_usb.bulk_rx_pkts - ((tsiz >> 19) & 0x3ffu);
-            if ((got / mps) == (pkts_used - 1u))
+            uint32_t pktcnt_rem = (tsiz >> 19) & 0x3ffu;
+            uint32_t pkts_used =
+                (pktcnt_rem <= g_usb.bulk_rx_pkts) ? (g_usb.bulk_rx_pkts - pktcnt_rem) : 0u;
+            if (pkts_used > 0u && (got / mps) == (pkts_used - 1u))
                 done = true;
         }
 
@@ -1101,8 +1107,10 @@ void usb_poll()
         return;
     }
 
-    if (gintsts & DWC_GINT_USBRST)
+    if (gintsts & DWC_GINT_USBRST) {
         otg_handle_bus_reset();
+        return;
+    }
 
     if (gintsts & DWC_GINT_ENUMDONE) {
         uint32_t enumspd = (otg_rd(USBOTG_REG_DSTS) & DWC_DSTS_ENUMSPD_MASK) >> 1;

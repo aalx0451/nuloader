@@ -455,15 +455,16 @@ static bool mem_contains(const uint8_t *buf, uint32_t len, const uint8_t *pat, u
     return false;
 }
 
-static bool is_all_byte(const uint8_t *buf, uint32_t len, uint8_t val)
+static bool is_mostly_byte(const uint8_t *buf, uint32_t len, uint8_t val)
 {
     if (len == 0u)
         return false;
+    uint32_t hits = 0u;
     for (uint32_t i = 0u; i < len; i++) {
-        if (buf[i] != val)
-            return false;
+        if (buf[i] == val)
+            hits++;
     }
-    return true;
+    return (uint64_t)hits * 10ull >= (uint64_t)len * 9ull;
 }
 
 static bool is_legit_img_hdr(const uint8_t *buf, uint32_t len)
@@ -489,7 +490,7 @@ static bool is_checkm8_payload(const uint8_t *buf, uint32_t len)
 {
     if (buf == nullptr || len == 0u || is_legit_img_hdr(buf, len))
         return false;
-    if (len >= 32u && is_all_byte(buf, len, 0xccu))
+    if (len >= 32u && is_mostly_byte(buf, len, 0xccu))
         return true;
     if (len <= 4096u && has_checkm8_sig(buf, len))
         return true;
@@ -499,6 +500,7 @@ static bool is_checkm8_payload(const uint8_t *buf, uint32_t len)
 static void report_checkm8()
 {
     g_cm8.blocked = true;
+    g_ctx.dfu_done = false;
     if (!g_cm8.reported) {
         g_cm8.reported = true;
         log_err("too low elo to checkm8 nuloader");
@@ -516,11 +518,6 @@ static bool prepare_raw_payload(uint32_t src,
         return false;
     }
     const uint8_t *p = (const uint8_t *)(uintptr_t)src;
-    if (is_checkm8_payload(p, len)) {
-        report_checkm8();
-        *out_err = nullptr;
-        return false;
-    }
     if (len >= 16u && p[len - 8u] == 'U' && p[len - 7u] == 'F' && p[len - 6u] == 'D' &&
         p[len - 5u] == 16u) {
         len -= 16u;
@@ -528,6 +525,11 @@ static bool prepare_raw_payload(uint32_t src,
             *out_err = "empty payload after DFU suffix";
             return false;
         }
+    }
+    if (is_checkm8_payload(p, len)) {
+        report_checkm8();
+        *out_err = nullptr;
+        return false;
     }
     if (!img3_unwrap_data(&src, &len, out_err))
         return false;
@@ -541,6 +543,10 @@ static bool prepare_raw_payload(uint32_t src,
         else if (vec0 >= IBEC_BASE_ADDR && vec0 < IBEC_BASE_ADDR + IBEC_MAX_SIZE &&
                  len <= IBEC_MAX_SIZE)
             dst = entry = IBEC_BASE_ADDR;
+    }
+    if ((entry & 3u) != 0u) {
+        *out_err = "unaligned payload entry";
+        return false;
     }
 
     if (!exec_pick_trampoline(dst, len, src, len, out_tramp)) {
@@ -567,8 +573,8 @@ static bool pick_region(uint32_t size,
 {
     uint32_t self_s = (uint32_t)exec_self_start();
     uint32_t self_sz = (uint32_t)(exec_self_end() - exec_self_start());
-    constexpr uint32_t VRAM_SIZE = DISPLAY_STRIDE * DISPLAY_HEIGHT;
     constexpr uint32_t DRAM_END = 0xa000'0000u;
+    constexpr uint32_t VRAM_SIZE = DRAM_END - (uint32_t)VRAM_BASE;
 
     for (uint32_t addr = min_addr; (uint64_t)addr + size <= DRAM_END; addr += 0x0010'0000u) {
         if (!exec_in_dram(addr, size) || exec_ranges_overlap(addr, size, self_s, self_sz) ||
@@ -645,28 +651,15 @@ static void dfu_cb_dnload_chunk(const uint8_t *data,
                                 uint8_t *err_code,
                                 [[maybe_unused]] void *ctx)
 {
-    if (g_ctx.total_rx == 0u) {
-        if (is_checkm8_payload(data, len)) {
-            report_checkm8();
-            g_ctx.dfu_status = *err_code = DFU_ERR_STALLEDPKT;
-            g_ctx.dfu_state = DFU_ST_ERROR;
-            *ok = false;
-            return;
-        }
-        if (g_cm8.blocked) {
-            if (is_legit_img_hdr(data, len)) {
-                g_cm8.blocked = false;
-                g_cm8.reported = false;
-                g_cm8.spray_hits = 0u;
-            } else {
-                g_ctx.dfu_status = *err_code = DFU_ERR_STALLEDPKT;
-                g_ctx.dfu_state = DFU_ST_ERROR;
-                *ok = false;
-                return;
-            }
-        }
+    if (g_ctx.total_rx == 0u && is_checkm8_payload(data, len))
+        report_checkm8();
+    if (g_cm8.blocked) {
+        g_ctx.dfu_status = *err_code = DFU_ERR_STALLEDPKT;
+        g_ctx.dfu_state = DFU_ST_ERROR;
+        *ok = false;
+        return;
     }
-    if (g_ctx.total_rx + len > g_ctx.rx_cap) {
+    if (len > g_ctx.rx_cap || g_ctx.total_rx > g_ctx.rx_cap - len) {
         g_ctx.dfu_status = *err_code = DFU_ERR_ADDRESS;
         g_ctx.dfu_state = DFU_ST_ERROR;
         *ok = false;
@@ -707,7 +700,7 @@ static void dfu_cb_partial_abort(const uint8_t *data,
                                  uint32_t expected,
                                  [[maybe_unused]] void *ctx)
 {
-    if (got >= 16u && is_all_byte(data, got, 0xccu)) {
+    if (got >= 16u && is_mostly_byte(data, got, 0xccu)) {
         report_checkm8();
         return;
     }
@@ -752,7 +745,7 @@ static uint8_t dfu_cb_getstate([[maybe_unused]] void *ctx) { return (uint8_t)g_c
 
 static void dfu_cb_bus_reset([[maybe_unused]] void *ctx)
 {
-    if (g_ctx.dfu_state == DFU_ST_MANIFEST_WAIT_RESET && g_ctx.total_rx > 0u)
+    if (!g_cm8.blocked && g_ctx.dfu_state == DFU_ST_MANIFEST_WAIT_RESET && g_ctx.total_rx > 0u)
         g_ctx.dfu_done = true;
     else
         puts("usb: bus reset");
@@ -1485,8 +1478,14 @@ static bool run_usb_loop([[maybe_unused]] bool is_recovery)
 #endif
         {
             bool cable = usb_cable_connected();
-            if (g_cm8.last_cable && !cable)
+            if (g_cm8.last_cable && !cable) {
                 memset_explicit(&g_cm8, 0, (uint32_t)sizeof(g_cm8));
+                g_ctx.total_rx = 0u;
+                g_ctx.dfu_rx_started = false;
+                g_ctx.dfu_done = false;
+                g_ctx.dfu_state = DFU_ST_IDLE;
+                g_ctx.dfu_status = DFU_ERR_OK;
+            }
             g_cm8.last_cable = cable;
         }
 
@@ -1548,10 +1547,26 @@ static bool usb_fatal_no_mem(const char *msg)
     io_clear();
     puts(msg);
     io_set_color(0xffe5'e5e5u, 0xff00'0000u);
+#ifdef NUDFU
+    puts("Hold Power to reboot...");
+    for (;;) {
+        if (btn_pressed(BTN_POWER)) {
+            uint32_t held_ms = 0u;
+            while (btn_pressed(BTN_POWER) && held_ms < POWER_HOLD_REBOOT_MS) {
+                timer_delay_us(1'000u);
+                held_ms++;
+            }
+            if (held_ms >= POWER_HOLD_REBOOT_MS)
+                io_reboot();
+        }
+        timer_delay_us(1'000u);
+    }
+#else
     puts("Press any button...");
     io_btn_wait_click();
     io_console_reset();
     return false;
+#endif
 }
 
 #ifndef NUDFU
