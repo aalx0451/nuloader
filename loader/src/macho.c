@@ -17,7 +17,8 @@ constexpr uint32_t ARM_THREAD_STATE_COUNT = 17u;
 
 constexpr uint32_t MACHO_CMDS_CAP = 16384u;
 constexpr uint32_t READ_CHUNK_SIZE = 256u * 1024u;
-constexpr uint32_t VRAM_SIZE = DISPLAY_STRIDE * DISPLAY_HEIGHT;
+constexpr uint32_t DRAM_END = 0xa000'0000u;
+constexpr uint32_t RESERVED_TOP_SIZE = DRAM_END - (uint32_t)VRAM_BASE;
 
 [[gnu::section(".noinit")]] static uint8_t g_macho_cmds[MACHO_CMDS_CAP];
 
@@ -56,6 +57,12 @@ static bool m_read_src(fs_file_t *f, const uint8_t *mem, uint32_t off, void *dst
     return true;
 }
 
+static bool is_pagezero_seg(const uint8_t *segname)
+{
+    static constexpr char PZ[10] = "__PAGEZERO";
+    return memcmp(segname, PZ, sizeof(PZ)) == 0 && segname[sizeof(PZ)] == '\0';
+}
+
 static bool macho_load_common(fs_file_t *f,
                               const uint8_t *mem,
                               uint32_t file_size,
@@ -86,13 +93,8 @@ static bool macho_load_common(fs_file_t *f,
 
     uint32_t self_start = (uint32_t)exec_self_start();
     uint32_t self_size = (uint32_t)(exec_self_end() - exec_self_start());
-    uint32_t virt_base = 0u, entry_va = 0u;
-    bool has_entry = false;
-
-    struct {
-        uint32_t fileoff;
-        uint32_t copy_len;
-    } seg_src[MACHO_MAX_SEGS];
+    uint32_t virt_base = 0xffff'ffffu, entry_va = 0u;
+    bool has_virt_base = false, has_entry = false;
 
     for (uint32_t i = 0u, off = 0u; i < ncmds; i++) {
         if (off + 8u > sizeofcmds)
@@ -106,18 +108,37 @@ static bool macho_load_common(fs_file_t *f,
         if (cmd == LC_SEGMENT) {
             if (cmdsize < 56u)
                 return macho_fail(err_msg, "invalid LC_SEGMENT size");
+            if (!is_pagezero_seg(lc + 8u)) {
+                uint32_t base = le32(lc + 24u) & 0xfff0'0000u;
+                if (base == 0u)
+                    return macho_fail(err_msg, "invalid Mach-O virt_base");
+                if (!has_virt_base || base < virt_base) {
+                    virt_base = base;
+                    has_virt_base = true;
+                }
+            }
+        }
+        off += cmdsize;
+    }
+    if (!has_virt_base || virt_base == 0u)
+        return macho_fail(err_msg, "Mach-O missing segments or entry point");
 
-            if (strcmp((const char *)lc + 8u, "__PAGEZERO") != 0) {
+    struct {
+        uint32_t fileoff;
+        uint32_t copy_len;
+    } seg_src[MACHO_MAX_SEGS];
+
+    for (uint32_t i = 0u, off = 0u; i < ncmds; i++) {
+        const uint8_t *lc = g_macho_cmds + off;
+        uint32_t cmd = le32(lc + 0u), cmdsize = le32(lc + 4u);
+
+        if (cmd == LC_SEGMENT) {
+            if (!is_pagezero_seg(lc + 8u)) {
                 uint32_t vmaddr = le32(lc + 24u), vmsize = le32(lc + 28u);
                 uint32_t fileoff = le32(lc + 32u), filesize = le32(lc + 36u);
 
-                if (virt_base == 0u) {
-                    virt_base = vmaddr & 0xfff0'0000u;
-                    if (virt_base == 0u)
-                        return macho_fail(err_msg, "invalid Mach-O virt_base");
-                }
-                if (vmaddr < virt_base)
-                    return macho_fail(err_msg, "segment vmaddr below virt_base");
+                if (vmaddr < virt_base || (vmaddr - virt_base) > 0xffff'ffffu - phys_base)
+                    return macho_fail(err_msg, "segment vmaddr out of range");
 
                 uint32_t paddr = phys_base + (vmaddr - virt_base);
                 uint32_t copy_len = (filesize < vmsize) ? filesize : vmsize;
@@ -126,11 +147,18 @@ static bool macho_load_common(fs_file_t *f,
 
                 if (vmsize > 0u) {
                     if (!exec_in_dram(paddr, vmsize) ||
-                        exec_ranges_overlap(paddr, vmsize, (uint32_t)VRAM_BASE, VRAM_SIZE) ||
+                        exec_ranges_overlap(paddr, vmsize, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE) ||
                         exec_ranges_overlap(paddr, vmsize, self_start, self_size) ||
                         (mem != nullptr &&
                          exec_ranges_overlap(paddr, vmsize, (uint32_t)(uintptr_t)mem, file_size))) {
                         return macho_fail(err_msg, "Mach-O segment overlaps reserved memory");
+                    }
+                    for (uint32_t prev = 0u; prev < out->seg_count; prev++) {
+                        if (out->segs[prev].size > 0u &&
+                            exec_ranges_overlap(
+                                paddr, vmsize, out->segs[prev].paddr, out->segs[prev].size)) {
+                            return macho_fail(err_msg, "Mach-O segments overlap");
+                        }
                     }
                     if (paddr < out->min_paddr)
                         out->min_paddr = paddr;
@@ -157,12 +185,27 @@ static bool macho_load_common(fs_file_t *f,
         off += cmdsize;
     }
 
-    if (virt_base == 0u || out->seg_count == 0u || !has_entry || entry_va < virt_base)
+    if (out->seg_count == 0u || out->min_paddr >= out->max_paddr || !has_entry ||
+        entry_va < virt_base || (entry_va - virt_base) > 0xffff'ffffu - phys_base) {
         return macho_fail(err_msg, "Mach-O missing segments or entry point");
+    }
 
     uint32_t entry_phys = phys_base + (entry_va - virt_base);
-    if (!exec_in_dram(entry_phys & ~1u, 4u))
-        return macho_fail(err_msg, "Mach-O entry point outside DRAM");
+    uint32_t entry_addr = entry_phys & ~1u;
+    uint32_t entry_width = (entry_phys & 1u) ? 2u : 4u;
+    if (((entry_phys & 1u) == 0u) && ((entry_phys & 3u) != 0u))
+        return macho_fail(err_msg, "Mach-O ARM entry not 4-byte aligned");
+
+    bool entry_in_seg = false;
+    for (uint32_t i = 0u; i < out->seg_count; i++) {
+        uint32_t s = out->segs[i].paddr, sz = out->segs[i].size;
+        if (sz >= entry_width && entry_addr >= s && entry_addr - s <= sz - entry_width) {
+            entry_in_seg = true;
+            break;
+        }
+    }
+    if (!entry_in_seg || !exec_in_dram(entry_addr, entry_width))
+        return macho_fail(err_msg, "Mach-O entry point outside loaded segments");
 
     out->virt_base = virt_base;
     out->entry_phys = entry_phys;

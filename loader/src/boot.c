@@ -19,7 +19,7 @@ constexpr uint32_t READ_CHUNK_SIZE = 256u * 1024u;
 constexpr uint32_t DRAM_BASE = 0x8000'0000u;
 constexpr uint32_t DRAM_END = 0xa000'0000u;
 constexpr uint32_t PRAM_SIZE = 0x4000u;
-constexpr uint32_t VRAM_SIZE = DISPLAY_STRIDE * DISPLAY_HEIGHT;
+constexpr uint32_t RESERVED_TOP_SIZE = DRAM_END - (uint32_t)VRAM_BASE;
 
 constexpr uint16_t XNU_BOOT_ARGS_REV = 1u;
 constexpr uint16_t XNU_BOOT_ARGS_VER = 0x12u;
@@ -227,34 +227,24 @@ static bool boot_range_ok(uint32_t addr, uint32_t size)
     uint32_t self_start = (uint32_t)exec_self_start();
     uint32_t self_size = (uint32_t)(exec_self_end() - exec_self_start());
     return exec_in_dram(addr, size) &&
-           !exec_ranges_overlap(addr, size, (uint32_t)VRAM_BASE, VRAM_SIZE) &&
+           !exec_ranges_overlap(addr, size, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE) &&
            !exec_ranges_overlap(addr, size, self_start, self_size);
 }
 
-static bool boot_read_open_file(fs_file_t *f, uint32_t dst_addr, uint32_t size)
+static bool boot_read_open_file(fs_file_t *f, uint32_t dst_addr, uint32_t size, const char **err_msg)
 {
     uint8_t *out = (uint8_t *)(uintptr_t)dst_addr;
     for (uint32_t rem = size; rem > 0u;) {
         uint32_t chunk = (rem > READ_CHUNK_SIZE) ? READ_CHUNK_SIZE : rem, got = 0u;
         if (!io_fs_read(f, out, chunk, &got) || got == 0u || got > chunk) {
-            boot_error("disk read failed");
+            if (err_msg != nullptr)
+                *err_msg = "disk read failed";
             return false;
         }
         out += got;
         rem -= got;
     }
     return true;
-}
-
-static bool boot_load_file(const char *path, uint32_t dst_addr, uint32_t size)
-{
-    fs_file_t f;
-    if (!io_fs_open(&f, path)) {
-        boot_error("failed to open file");
-        return false;
-    }
-    defer io_fs_close(&f);
-    return boot_read_open_file(&f, dst_addr, size);
 }
 
 static bool boot_raw(const boot_entry_t *entry)
@@ -280,7 +270,7 @@ static bool boot_raw(const boot_entry_t *entry)
         boot_error("load_addr outside DRAM");
         return false;
     }
-    if (!exec_in_dram(entry_addr & ~1u, 2u)) {
+    if (!exec_in_dram(entry_addr & ~1u, (entry_addr & 1u) ? 2u : 4u)) {
         boot_error("entry_addr outside DRAM");
         return false;
     }
@@ -288,8 +278,8 @@ static bool boot_raw(const boot_entry_t *entry)
         boot_error("ARM entry_addr must be 4-byte aligned");
         return false;
     }
-    if (exec_ranges_overlap(load_addr, size, (uint32_t)VRAM_BASE, VRAM_SIZE)) {
-        boot_error("load_addr overlaps VRAM");
+    if (exec_ranges_overlap(load_addr, size, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE)) {
+        boot_error("load_addr overlaps VRAM/PRAM");
         return false;
     }
 
@@ -307,8 +297,11 @@ static bool boot_raw(const boot_entry_t *entry)
     io_clear();
     printf("Loading %s (%u bytes) -> 0x%08x...\n", entry->kernel, size, load_addr);
 
-    if (!boot_read_open_file(&kf, staging_addr, size))
+    const char *err_msg = nullptr;
+    if (!boot_read_open_file(&kf, staging_addr, size, &err_msg)) {
+        boot_error((err_msg != nullptr) ? err_msg : "disk read failed");
         return false;
+    }
     if (entry->quiesce_display)
         boot_quiesce_display();
 
@@ -328,13 +321,16 @@ static bool boot_alloc_dt(const macho_image_t *img,
                           uint32_t *out_alloc,
                           const char **err_msg)
 {
+    if (dt_raw_size == 0u || dt_raw_size > MAX_DT_SIZE) {
+        *err_msg = "invalid DeviceTree size";
+        return false;
+    }
     uint32_t dt_phys = __builtin_align_up(img->max_paddr, 4096u);
     uint32_t dt_alloc_size = __builtin_align_up(dt_raw_size + 64u, 4096u);
     if (!boot_range_ok(dt_phys, dt_alloc_size)) {
         *err_msg = "DeviceTree overlaps reserved memory";
         return false;
     }
-    memset_explicit((void *)(uintptr_t)dt_phys, 0, dt_alloc_size);
     *out_phys = dt_phys;
     *out_alloc = dt_alloc_size;
     return true;
@@ -345,6 +341,7 @@ static bool boot_xnu_finalize(const macho_image_t *img,
                               uint32_t dt_raw_size,
                               uint32_t dt_alloc_size,
                               const void *rd_src,
+                              fs_file_t *rd_file,
                               const char *rd_path,
                               uint32_t rd_size,
                               const char *bootargs,
@@ -381,7 +378,7 @@ static bool boot_xnu_finalize(const macho_image_t *img,
     uint32_t cursor_phys = dt_phys + dt_alloc_size;
 
     char cmdline[256];
-    strlcpy(cmdline, bootargs, (uint32_t)sizeof(cmdline));
+    strlcpy(cmdline, (bootargs != nullptr) ? bootargs : "", (uint32_t)sizeof(cmdline));
 
     if (rd_size > 0u) {
         uint32_t rd_phys = cursor_phys;
@@ -390,14 +387,18 @@ static bool boot_xnu_finalize(const macho_image_t *img,
             *err_msg = "ramdisk overlaps reserved memory";
             return false;
         }
-        memset_explicit((void *)(uintptr_t)rd_phys, 0, rd_alloc_size);
         if (rd_src != nullptr) {
             memmove((void *)(uintptr_t)rd_phys, rd_src, rd_size);
-        } else if (rd_path != nullptr && rd_path[0] != '\0') {
-            if (print_info)
+            if (rd_alloc_size > rd_size)
+                memset_explicit((uint8_t *)(uintptr_t)rd_phys + rd_size, 0, rd_alloc_size - rd_size);
+        } else if (rd_file != nullptr) {
+            if (print_info && rd_path != nullptr)
                 printf("Loading ramdisk %s -> 0x%08x (%u B)...\n", rd_path, rd_phys, rd_size);
-            if (!boot_load_file(rd_path, rd_phys, rd_size)) {
-                *err_msg = "failed to load ramdisk";
+            if (rd_alloc_size > rd_size)
+                memset_explicit((uint8_t *)(uintptr_t)rd_phys + rd_size, 0, rd_alloc_size - rd_size);
+            if (!boot_read_open_file(rd_file, rd_phys, rd_size, err_msg)) {
+                if (*err_msg == nullptr)
+                    *err_msg = "failed to load ramdisk";
                 return false;
             }
         } else {
@@ -415,11 +416,12 @@ static bool boot_xnu_finalize(const macho_image_t *img,
                 strlcpy(cmdline, "rd=md0", (uint32_t)sizeof(cmdline));
             } else {
                 size_t len = strlen(cmdline);
-                if (len > sizeof(cmdline) - 8u)
-                    len = sizeof(cmdline) - 8u;
-                memmove(cmdline + 7u, cmdline, len);
+                if (len > sizeof(cmdline) - 8u) {
+                    *err_msg = "boot-args too long for rd=md0";
+                    return false;
+                }
+                memmove(cmdline + 7u, cmdline, len + 1u);
                 memcpy(cmdline, "rd=md0 ", 7u);
-                cmdline[7u + len] = '\0';
             }
         }
     }
@@ -524,13 +526,21 @@ bool boot_xnu_mem(const macho_image_t *img,
     uint32_t dt_phys = 0u, dt_alloc_size = 0u;
     if (!boot_alloc_dt(img, dt_raw_size, &dt_phys, &dt_alloc_size, err_msg))
         return false;
+    if (rd_src != nullptr && rd_size > 0u &&
+        exec_ranges_overlap(dt_phys, dt_alloc_size, (uint32_t)(uintptr_t)rd_src, rd_size)) {
+        *err_msg = "DeviceTree destination overlaps ramdisk buffer";
+        return false;
+    }
     memmove((void *)(uintptr_t)dt_phys, dt_src, dt_raw_size);
+    if (dt_alloc_size > dt_raw_size)
+        memset_explicit((uint8_t *)(uintptr_t)dt_phys + dt_raw_size, 0, dt_alloc_size - dt_raw_size);
 
     return boot_xnu_finalize(img,
                              dt_phys,
                              dt_raw_size,
                              dt_alloc_size,
                              rd_src,
+                             nullptr,
                              nullptr,
                              rd_size,
                              bootargs,
@@ -573,19 +583,30 @@ static bool boot_xnu(const boot_entry_t *entry)
         return false;
     }
     printf("Loading DeviceTree %s -> 0x%08x (%u B)...\n", dt_path, dt_phys, dt_raw_size);
-    if (!boot_read_open_file(&dt_file, dt_phys, dt_raw_size))
+    if (dt_alloc_size > dt_raw_size)
+        memset_explicit((uint8_t *)(uintptr_t)dt_phys + dt_raw_size, 0, dt_alloc_size - dt_raw_size);
+    if (!boot_read_open_file(&dt_file, dt_phys, dt_raw_size, &err_msg)) {
+        boot_error((err_msg != nullptr) ? err_msg : "DeviceTree read failed");
         return false;
+    }
 
     uint32_t rd_size = 0u;
     const char *rd_path = nullptr;
+    fs_file_t rd_file = {};
+    fs_file_t *rd_fp = nullptr;
+    defer {
+        if (rd_fp != nullptr)
+            io_fs_close(rd_fp);
+    };
     if (entry->ramdisk[0] != '\0') {
-        uint64_t rd_size64 = 0ull;
-        if (!io_fs_file_size(entry->ramdisk, &rd_size64) || rd_size64 == 0ull ||
-            rd_size64 > MAX_IMAGE_SIZE) {
+        if (!io_fs_open(&rd_file, entry->ramdisk) || rd_file.size == 0ull ||
+            rd_file.size > MAX_IMAGE_SIZE) {
+            io_fs_close(&rd_file);
             boot_error("ramdisk not found or invalid size");
             return false;
         }
-        rd_size = (uint32_t)rd_size64;
+        rd_fp = &rd_file;
+        rd_size = (uint32_t)rd_file.size;
         rd_path = entry->ramdisk;
     }
 
@@ -594,6 +615,7 @@ static bool boot_xnu(const boot_entry_t *entry)
                            dt_raw_size,
                            dt_alloc_size,
                            nullptr,
+                           rd_fp,
                            rd_path,
                            rd_size,
                            entry->bootargs,
@@ -611,6 +633,10 @@ static bool boot_xnu(const boot_entry_t *entry)
 
 bool boot_xnu_from_fs(const char *kernel_path, const char *dt_path, const char *bootargs)
 {
+    if (kernel_path == nullptr) {
+        boot_error("null kernel path");
+        return false;
+    }
     boot_entry_t ent = {.type = BOOT_TYPE_XNU};
     strlcpy(ent.kernel, kernel_path, (uint32_t)sizeof(ent.kernel));
     if (dt_path != nullptr)
@@ -622,6 +648,10 @@ bool boot_xnu_from_fs(const char *kernel_path, const char *dt_path, const char *
 
 bool boot_execute(const boot_entry_t *entry)
 {
+    if (entry == nullptr) {
+        boot_error("null boot entry");
+        return false;
+    }
     if (entry->type == BOOT_TYPE_DFU) {
         return dfu_boot();
     } else if (entry->type == BOOT_TYPE_RECOVERY) {
