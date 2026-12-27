@@ -376,9 +376,10 @@ void acon_putc_raw(char ch)
         } else if (c >= '0' && c <= '9') {
             uint32_t d = (uint32_t)(c - '0');
             if (!g_csi_in_num) {
-                if (g_csi_len < CSI_MAX_PARAMS)
+                if (g_csi_len < CSI_MAX_PARAMS) {
                     g_csi[g_csi_len++] = d;
-                g_csi_in_num = true;
+                    g_csi_in_num = true;
+                }
             } else if (g_csi_len > 0u && g_csi[g_csi_len - 1u] <= 100'000u) {
                 g_csi[g_csi_len - 1u] = g_csi[g_csi_len - 1u] * 10u + d;
             }
@@ -405,10 +406,14 @@ void acon_putc_raw(char ch)
     case '\r':
         g_col = 0u;
         break;
-    case '\t':
-        for (uint32_t next = (g_col + 4u) & ~3u; g_col < next;)
+    case '\t': {
+        if (g_col >= ACON_COLS)
+            acon_newline();
+        uint32_t spaces = 4u - (g_col & 3u);
+        for (uint32_t i = 0u; i < spaces && g_col < ACON_COLS; i++)
             acon_putc_raw(' ');
         break;
+    }
     case '\b':
         if (g_col > 0u)
             acon_render_glyph(--g_col, g_row, ' ');

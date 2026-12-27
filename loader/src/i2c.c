@@ -30,19 +30,39 @@ static bool i2c0_wait_done()
     return false;
 }
 
-static void i2c0_wait_idle()
+static bool i2c0_wait_idle()
 {
-    for (auto t = timer_timeout_start_us(I2C_TIMEOUT_US); !timer_timeout_expired(t);)
-        if ((i2c_rd(I2C_REG_STAT) & I2C_STAT_BUSY) == 0u)
+    bool idle = false;
+    for (auto t = timer_timeout_start_us(I2C_TIMEOUT_US); !timer_timeout_expired(t);) {
+        if ((i2c_rd(I2C_REG_STAT) & I2C_STAT_BUSY) == 0u) {
+            idle = true;
             break;
-    i2c_wr(I2C_REG_STAT, I2C_STAT_DONE);
+        }
+    }
+    i2c_wr(I2C_REG_STAT, I2C_STAT_INIT_CLEAR);
+    return idle;
 }
 
-static void i2c0_start_reg(uint8_t addr7, uint8_t reg)
+static void i2c0_drain_rx()
 {
+    for (uint32_t i = 0u; i < 32u; i++) {
+        if ((i2c_rd(I2C_REG_RX) & I2C_RX_EMPTY) != 0u)
+            break;
+    }
+}
+
+static bool i2c0_start_reg(uint8_t addr7, uint8_t reg)
+{
+    if (!i2c0_wait_idle()) {
+        i2c_wr(I2C_REG_CTL, 0u);
+        return false;
+    }
     i2c_wr(I2C_REG_CTL, 0u);
-    i2c_wr(I2C_REG_TX, I2C_TX_START | ((uint32_t)addr7 << 1));
+    i2c_wr(I2C_REG_STAT, I2C_STAT_INIT_CLEAR);
+    i2c0_drain_rx();
+    i2c_wr(I2C_REG_TX, I2C_TX_START | (((uint32_t)addr7 & 0x7fu) << 1));
     i2c_wr(I2C_REG_TX, reg);
+    return true;
 }
 
 void i2c0_init()
@@ -62,25 +82,33 @@ void i2c0_init()
 
 bool i2c0_write_reg8(uint8_t addr7, uint8_t reg, uint8_t val)
 {
-    defer i2c0_wait_idle();
-    i2c0_start_reg(addr7, reg);
+    defer (void)i2c0_wait_idle();
+    if (!i2c0_start_reg(addr7, reg))
+        return false;
     i2c_wr(I2C_REG_TX, I2C_TX_STOP | val);
     i2c_wr(I2C_REG_CTL, I2C_CTL_ENABLE);
-    return i2c0_wait_done();
+    if (!i2c0_wait_done()) {
+        i2c_wr(I2C_REG_CTL, 0u);
+        return false;
+    }
+    return true;
 }
 
 bool i2c0_read_reg8(uint8_t addr7, uint8_t reg, uint8_t *out)
 {
     if (out == nullptr)
         return false;
-    defer i2c0_wait_idle();
+    defer (void)i2c0_wait_idle();
 
-    i2c0_start_reg(addr7, reg);
-    i2c_wr(I2C_REG_TX, I2C_TX_START | ((uint32_t)addr7 << 1) | I2C_ADDR_RD_BIT);
+    if (!i2c0_start_reg(addr7, reg))
+        return false;
+    i2c_wr(I2C_REG_TX, I2C_TX_START | (((uint32_t)addr7 & 0x7fu) << 1) | I2C_ADDR_RD_BIT);
     i2c_wr(I2C_REG_TX, I2C_TX_STOP | I2C_TX_READ | 1u);
     i2c_wr(I2C_REG_CTL, I2C_CTL_ENABLE);
-    if (!i2c0_wait_done())
+    if (!i2c0_wait_done()) {
+        i2c_wr(I2C_REG_CTL, 0u);
         return false;
+    }
 
     for (auto t = timer_timeout_start_us(I2C_TIMEOUT_US); !timer_timeout_expired(t);) {
         auto rx = i2c_rd(I2C_REG_RX);

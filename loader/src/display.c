@@ -22,18 +22,19 @@ static inline void vram_flush()
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-static void rgb_wait(uint32_t reg, uint32_t mask, uint32_t want)
+static bool rgb_wait(uint32_t reg, uint32_t mask, uint32_t want)
 {
     for (auto t = timer_timeout_start_us(RGBOUT_TIMEOUT_US); !timer_timeout_expired(t);)
         if ((mmio_read32(RGBOUT_BASE + reg) & mask) == want)
-            break;
+            return true;
+    return false;
 }
 
 static void display_configure_pixel_clocks()
 {
-    pmgr_clk_ensure_enabled(PMGR_CLK_VID0);
-    pmgr_clk_ensure_enabled(PMGR_CLK_VID1);
-    pmgr_clk_ensure_enabled(PMGR_CLK_DISP_DIV2);
+    (void)pmgr_clk_ensure_enabled(PMGR_CLK_VID0);
+    (void)pmgr_clk_ensure_enabled(PMGR_CLK_VID1);
+    (void)pmgr_clk_ensure_enabled(PMGR_CLK_DISP_DIV2);
 
     uint32_t pll3_hz = pmgr_get_pll3_freq();
     if (pll3_hz < DISPLAY_PIXCLK_HZ)
@@ -43,15 +44,27 @@ static void display_configure_pixel_clocks()
     if (total_div == 0u)
         total_div = 1u;
 
-    uint32_t div1 = 31u;
-    while (div1 >= 2u && (total_div % div1) != 0u)
-        div1--;
-    if (div1 < 2u)
-        div1 = 1u;
+    uint32_t best_d1 = 1u, best_d2 = 1u;
+    uint32_t best_err = 0xffff'ffffu;
+    for (uint32_t d1 = 1u; d1 <= 31u; d1++) {
+        uint32_t d2 = (total_div + d1 / 2u) / d1;
+        if (d2 < 1u)
+            d2 = 1u;
+        if (d2 > 31u)
+            d2 = 31u;
+        uint32_t prod = d1 * d2;
+        uint32_t err = (prod > total_div) ? (prod - total_div) : (total_div - prod);
+        if (err < best_err || (err == best_err && d1 > best_d1)) {
+            best_err = err;
+            best_d1 = d1;
+            best_d2 = d2;
+            if (err == 0u)
+                break;
+        }
+    }
 
-    uint32_t div2 = total_div / div1;
-    pmgr_clk_set_div(PMGR_CLK_VID1, div1);
-    pmgr_clk_set_div(PMGR_CLK_DISP_DIV2, (div2 > 0u) ? div2 : 1u);
+    (void)pmgr_clk_set_div(PMGR_CLK_VID1, best_d1);
+    (void)pmgr_clk_set_div(PMGR_CLK_DISP_DIV2, best_d2);
 }
 
 static void rgbout_enable(bool enable)
@@ -61,7 +74,7 @@ static void rgbout_enable(bool enable)
         rgb_wr(RGBOUT_REG_EN, val | 1u);
     } else {
         rgb_wr(RGBOUT_REG_EN, val & ~1u);
-        rgb_wait(RGBOUT_REG_EN, 2u, 2u);
+        (void)rgb_wait(RGBOUT_REG_EN, 2u, 2u);
     }
 }
 
