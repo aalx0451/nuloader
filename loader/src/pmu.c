@@ -4,7 +4,8 @@
 
 void pmu_backlight_set(bool on, uint16_t level)
 {
-    i2c0_write_reg8(PMU_I2C_ADDR, PMU_REG_BANK, 0x00u);
+    if (!i2c0_write_reg8(PMU_I2C_ADDR, PMU_REG_BANK, 0x00u))
+        return;
 
     if (on) {
         if (level > PMU_BL_LEVEL_MAX) {

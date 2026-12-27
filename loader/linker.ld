@@ -37,7 +37,7 @@ SECTIONS {
         *(.data*)
     }
 
-    .rel.dyn : ALIGN(4) {
+    .rel.dyn : ALIGN(8) {
         __rel_dyn_start = .;
         *(.rel.dyn)
         *(.rel.*)

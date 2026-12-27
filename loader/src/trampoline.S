@@ -65,6 +65,22 @@ boot_trampoline:
     mov     r2, r5
     mov     r3, r6
 
+    @ Backward copy if overlapping with dst > src
+    cmp     r4, r5
+    bls     .Lcopy_fwd
+    sub     r0, r4, r5
+    cmp     r0, r6
+    bhs     .Lcopy_fwd
+    add     r1, r4, r6
+    add     r2, r5, r6
+.Lcopy_back:
+    ldrb    r0, [r2, #-1]!
+    strb    r0, [r1, #-1]!
+    subs    r3, r3, #1
+    bne     .Lcopy_back
+    b       .Lcopy_done
+
+.Lcopy_fwd:
     orr     r0, r1, r2
     tst     r0, #3
     bne     .Lcopy_bytes
@@ -96,8 +112,11 @@ boot_trampoline:
     mrc     p15, 0, r0, c1, c0, 0
     tst     r0, #4
     beq     .Lno_dcache_clean
-    tst     r11, #2                  @ EXEC_FLAG_PL310_OFF (caller already flushed/disabled PL310)
+    tst     r11, #2                  @ EXEC_FLAG_PL310_OFF (only safe to skip when disabling caches)
+    beq     .Lclean_range
+    tst     r11, #1
     bne     .Lno_dcache_clean
+.Lclean_range:
     cmp     r6, #0
     beq     .Lno_dcache_clean
 
@@ -151,6 +170,8 @@ boot_trampoline:
 
     mov     r1, #0
     mcr     p15, 0, r1, c8, c7, 0    @ TLBIALL
+    dsb     sy
+    isb
 
     @ enable SCU and ACTLR.SMP
     movw    r2, #0x0000

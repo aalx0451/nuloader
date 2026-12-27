@@ -112,42 +112,53 @@ void mmu_init()
 
 void mmu_dcache_clean_range(const void *addr, uint32_t len)
 {
-    if (len == 0u) {
+    if (len == 0u)
         return;
-    }
-    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)31u;
-    uintptr_t end = (uintptr_t)addr + len;
+    uint64_t p = (uint64_t)(uintptr_t)addr & ~31ull;
+    uint64_t end = (uint64_t)(uintptr_t)addr + len;
+    if (end > 0x1'0000'0000ull)
+        end = 0x1'0000'0000ull;
     while (p < end) {
-        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(p) : "memory");
-        p += 32u;
+        uint32_t line = (uint32_t)p;
+        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(line) : "memory");
+        p += 32ull;
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
 void mmu_dcache_invalidate_range(void *addr, uint32_t len)
 {
-    if (len == 0u) {
+    if (len == 0u)
         return;
-    }
-    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)31u;
-    uintptr_t end = (uintptr_t)addr + len;
+    uint64_t start = (uint64_t)(uintptr_t)addr;
+    uint64_t end = start + len;
+    if (end > 0x1'0000'0000ull)
+        end = 0x1'0000'0000ull;
+    uint64_t p = start & ~31ull;
     while (p < end) {
-        __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(p) : "memory");
-        p += 32u;
+        uint32_t line = (uint32_t)p;
+        bool partial = (p < start) || (p + 32ull > end);
+        if (partial)
+            __asm__ volatile("mcr p15, 0, %0, c7, c14, 1" : : "r"(line) : "memory");
+        else
+            __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(line) : "memory");
+        p += 32ull;
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
 void mmu_dcache_clean_invalidate_range(void *addr, uint32_t len)
 {
-    if (len == 0u) {
+    if (len == 0u)
         return;
-    }
-    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)31u;
-    uintptr_t end = (uintptr_t)addr + len;
+    uint64_t p = (uint64_t)(uintptr_t)addr & ~31ull;
+    uint64_t end = (uint64_t)(uintptr_t)addr + len;
+    if (end > 0x1'0000'0000ull)
+        end = 0x1'0000'0000ull;
     while (p < end) {
-        __asm__ volatile("mcr p15, 0, %0, c7, c14, 1" : : "r"(p) : "memory");
-        p += 32u;
+        uint32_t line = (uint32_t)p;
+        __asm__ volatile("mcr p15, 0, %0, c7, c14, 1" : : "r"(line) : "memory");
+        p += 32ull;
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }

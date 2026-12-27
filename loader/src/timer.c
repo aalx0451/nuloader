@@ -4,14 +4,15 @@
 
 uint64_t timer_ticks()
 {
-    for (;;) {
-        auto hi1 = mmio_read32(TIMER_BASE + TIMER_REG_HI);
-        auto lo = mmio_read32(TIMER_BASE + TIMER_REG_LO);
+    uint32_t hi1 = 0u, lo = 0u;
+    for (uint32_t i = 0u; i < 64u; i++) {
+        hi1 = mmio_read32(TIMER_BASE + TIMER_REG_HI);
+        lo = mmio_read32(TIMER_BASE + TIMER_REG_LO);
         auto hi2 = mmio_read32(TIMER_BASE + TIMER_REG_HI);
-        if (hi1 == hi2) {
+        if (hi1 == hi2)
             return ((uint64_t)hi1 << 32) | lo;
-        }
     }
+    return ((uint64_t)hi1 << 32) | lo;
 }
 
 timer_timeout_t timer_timeout_start_us(uint32_t us)

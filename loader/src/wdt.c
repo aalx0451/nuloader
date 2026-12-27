@@ -9,6 +9,7 @@
     mmio_write32(WDT_BASE + WDT_REG_COUNT, 0u);
     mmio_write32(WDT_BASE + WDT_REG_MODE, WDT_MODE_REBOOT);
     mmio_write32(WDT_BASE + WDT_REG_CTRL, 0u);
+    __asm__ volatile("dsb sy" ::: "memory");
 
     for (;;) {
         __asm__ volatile("wfi");
