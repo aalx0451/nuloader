@@ -11,6 +11,7 @@
 constexpr uint32_t DT_PROP_NAME_LEN = 32u;
 constexpr uint32_t DT_PROP_HDR_LEN = 36u;
 constexpr uint32_t DT_NODE_HDR_LEN = 8u;
+constexpr uint32_t DT_MAX_DEPTH = 64u;
 
 typedef struct {
     uint32_t node_off;
@@ -52,7 +53,8 @@ static bool dt_parse_node_shallow(dt_tree_t *dt, uint32_t node_off, dt_node_info
     uint32_t cur = node_off + DT_NODE_HDR_LEN;
 
     for (uint32_t i = 0u; i < nprops; i++) {
-        if (cur == dt->size - DT_PROP_NAME_LEN && dt->size + 8u <= dt->cap) {
+        if (dt->size >= DT_PROP_NAME_LEN && cur == dt->size - DT_PROP_NAME_LEN &&
+            dt->size <= dt->cap && dt->cap - dt->size >= 8u) {
             // DeviceTree.bin omits the trailing 8 zero bytes of the final property (len=4, val=0)
             memset_explicit(dt->buf + dt->size, 0, 8u);
             wr32(dt->buf + dt->size, 4u);
@@ -91,6 +93,8 @@ static bool dt_find_prop_in_node(dt_tree_t *dt,
         uint32_t raw_len = rd32(dt->buf + cur + DT_PROP_NAME_LEN);
         uint32_t len = raw_len & 0x7fff'ffffu;
         uint32_t aligned = (len + 3u) & ~3u;
+        if (aligned < len || aligned > dt->size - (cur + DT_PROP_HDR_LEN))
+            return false;
         if (dt_cstr_eq_n((const char *)(dt->buf + cur), DT_PROP_NAME_LEN, name, name_len)) {
             *out = (dt_prop_info_t){.prop_off = cur, .len = len, .raw_len = raw_len};
             return true;
@@ -100,17 +104,27 @@ static bool dt_find_prop_in_node(dt_tree_t *dt,
     return false;
 }
 
-static bool dt_skip_subtree(dt_tree_t *dt, uint32_t node_off, uint32_t *out_next_off)
+static bool dt_skip_subtree_depth(dt_tree_t *dt,
+                                  uint32_t node_off,
+                                  uint32_t depth,
+                                  uint32_t *out_next_off)
 {
+    if (depth >= DT_MAX_DEPTH)
+        return false;
     dt_node_info_t info;
     if (!dt_parse_node_shallow(dt, node_off, &info))
         return false;
     uint32_t cur = info.end_off;
     for (uint32_t c = 0u; c < info.nchildren; c++)
-        if (!dt_skip_subtree(dt, cur, &cur))
+        if (!dt_skip_subtree_depth(dt, cur, depth + 1u, &cur))
             return false;
     *out_next_off = cur;
     return true;
+}
+
+static bool dt_skip_subtree(dt_tree_t *dt, uint32_t node_off, uint32_t *out_next_off)
+{
+    return dt_skip_subtree_depth(dt, node_off, 0u, out_next_off);
 }
 
 static bool dt_find_node(dt_tree_t *dt, const char *path, dt_node_info_t *out)
@@ -239,7 +253,17 @@ static void dt_set_str(dt_tree_t *dt,
                        const char *str,
                        bool only_if_zero)
 {
-    dt_set_bytes(dt, node, name, str, (uint32_t)strlen(str) + 1u, only_if_zero);
+    dt_prop_info_t prop;
+    if (!dt_find_prop_in_node(dt, node, name, &prop) || prop.len == 0u)
+        return;
+    if (only_if_zero && !dt_prop_is_zero(dt, &prop))
+        return;
+    uint8_t *dst = dt->buf + prop.prop_off + DT_PROP_HDR_LEN;
+    uint32_t slen = (uint32_t)strlen(str);
+    uint32_t copy_len = (slen < prop.len - 1u) ? slen : (prop.len - 1u);
+    memset_explicit(dst, 0, prop.len);
+    memcpy(dst, str, copy_len);
+    dst[copy_len] = '\0';
 }
 
 static void dt_rename_prop(dt_tree_t *dt, const dt_prop_info_t *prop, const char *new_name)
@@ -284,6 +308,8 @@ static bool dt_set_from_syscfg(dt_tree_t *dt,
 
 bool dt_init(dt_tree_t *dt, void *buf, uint32_t raw_size, uint32_t cap)
 {
+    if (dt == nullptr || buf == nullptr || raw_size > cap)
+        return false;
     dt->buf = (uint8_t *)buf;
     dt->size = raw_size;
     dt->cap = cap;
@@ -294,6 +320,8 @@ bool dt_init(dt_tree_t *dt, void *buf, uint32_t raw_size, uint32_t cap)
 
 bool dt_add_memory_map(dt_tree_t *dt, const char *name, uint32_t addr, uint32_t size)
 {
+    if (dt == nullptr || name == nullptr)
+        return false;
     dt_node_info_t mmap;
     if (!dt_find_node(dt, "chosen/memory-map", &mmap))
         return false;
@@ -301,6 +329,8 @@ bool dt_add_memory_map(dt_tree_t *dt, const char *name, uint32_t addr, uint32_t 
     uint32_t raw[2] = {addr, size};
     dt_prop_info_t prop;
     if (dt_find_prop_in_node(dt, &mmap, name, &prop)) {
+        if (prop.len < (uint32_t)sizeof(raw))
+            return false;
         dt_prop_write_bytes(dt, &prop, raw, (uint32_t)sizeof(raw));
         return true;
     }
@@ -313,7 +343,8 @@ bool dt_add_memory_map(dt_tree_t *dt, const char *name, uint32_t addr, uint32_t 
         slot_name[p++] = (char)('0' + (idx % 10u));
         slot_name[p] = '\0';
 
-        if (dt_find_prop_in_node(dt, &mmap, slot_name, &prop)) {
+        if (dt_find_prop_in_node(dt, &mmap, slot_name, &prop) &&
+            prop.len >= (uint32_t)sizeof(raw)) {
             dt_rename_prop(dt, &prop, name);
             dt_prop_write_bytes(dt, &prop, raw, (uint32_t)sizeof(raw));
             return true;
@@ -370,14 +401,17 @@ static void dt_patch_chosen(dt_tree_t *dt, uint32_t v_rotate_deg, uint32_t v_sca
     dt_set_from_syscfg(dt, &chosen, "mac-address-bluetooth0", 'BMac', true);
     dt_set_from_syscfg(dt, &chosen, "mac-address-ethernet0", 'EMac', true);
 
-    uint64_t s = timer_ticks() | 1ull;
+    uint64_t s = timer_ticks() ^ (((uint64_t)hi << 32) | lo) ^ 0x9e37'79b9'7f4a'7c15ull;
+    if (s == 0ull)
+        s = 1ull;
     uint8_t seed[64];
     for (uint32_t i = 0u; i < countof(seed); i++) {
         s ^= s << 13;
         s ^= s >> 7;
         s ^= s << 17;
-        seed[i] = (uint8_t)((s & 0xffu) | 1u);
+        seed[i] = (uint8_t)(s >> 56);
     }
+    seed[0] |= 1u; // guarantee non-zero seed so only_if_zero checks treat it as populated
     dt_set_bytes(dt, &chosen, "random-seed", seed, (uint32_t)sizeof(seed), true);
 
     dt_prop_info_t nvram;
@@ -747,6 +781,8 @@ bool dt_patch_s5l8940x(dt_tree_t *dt,
                        uint32_t v_rotate_deg,
                        uint32_t v_scale)
 {
+    if (dt == nullptr || img == nullptr)
+        return false;
     dt_node_info_t node;
     if (dt_find_node(dt, "/", &node)) {
         dt_set_str(dt, &node, "platform-name", "s5l8940x", true);
@@ -792,12 +828,14 @@ bool dt_patch_s5l8940x(dt_tree_t *dt,
 void dt_set_root_ticket_hash(dt_tree_t *dt, const uint8_t hash[20])
 {
     dt_node_info_t chosen;
-    if (hash != nullptr && dt_find_node(dt, "chosen", &chosen))
+    if (dt != nullptr && hash != nullptr && dt_find_node(dt, "chosen", &chosen))
         dt_set_bytes(dt, &chosen, "root-ticket-hash", hash, 20u, false);
 }
 
 void dt_set_debug_enabled(dt_tree_t *dt, bool enabled)
 {
+    if (dt == nullptr)
+        return;
     dt_node_info_t chosen;
     if (!dt_find_node(dt, "chosen", &chosen))
         return;
@@ -809,7 +847,7 @@ void dt_set_debug_enabled(dt_tree_t *dt, bool enabled)
         return;
     }
 
-    if (!enabled || dt->size + 40u > dt->cap)
+    if (!enabled || dt->size > dt->cap || dt->cap - dt->size < 40u)
         return;
 
     memmove(dt->buf + chosen.end_off + 40u, dt->buf + chosen.end_off, dt->size - chosen.end_off);
