@@ -22,6 +22,11 @@ LDFLAGS     = -T linker.ld -pie -Bsymbolic -z noexecstack --gc-sections
 BIN         = nuloader.bin
 ELF         = $OBJDIR/nuloader.elf
 
+NUDFU_OBJDIR = obj-nudfu
+NUDFU_BIN    = nudfu.bin
+NUDFU_ELF    = $NUDFU_OBJDIR/nudfu.elf
+NUDFU_CFLAGS = $CFLAGS -DNUDFU
+
 HDRS        = `find $INCDIR -name '*.h' 2>/dev/null`
 C_SRCS      = `find src     -name '*.c' 2>/dev/null`
 S_SRCS      = crt0.S `find src -name '*.S' 2>/dev/null`
@@ -29,6 +34,13 @@ S_SRCS      = crt0.S `find src -name '*.S' 2>/dev/null`
 OBJS_C      = ${C_SRCS:%.c=$OBJDIR/%.o}
 OBJS_S      = ${S_SRCS:%.S=$OBJDIR/%.o}
 OBJS        = $OBJS_S $OBJS_C
+
+NUDFU_C_SRCS = src/acon.c src/dfu.c src/display.c src/exec.c src/gpio.c \
+               src/i2c.c src/io.c src/main.c src/mipi.c src/mmu.c \
+               src/pmgr.c src/pmu.c src/timer.c src/usb.c src/wdt.c
+NUDFU_OBJS_C = ${NUDFU_C_SRCS:%.c=$NUDFU_OBJDIR/%.o}
+NUDFU_OBJS_S = ${S_SRCS:%.S=$NUDFU_OBJDIR/%.o}
+NUDFU_OBJS   = $NUDFU_OBJS_S $NUDFU_OBJS_C
 
 CONPATH     = conf
 CON_NAMES   = loader.conf nuloader.conf
@@ -41,6 +53,7 @@ INST_CONFS  = ${CON_NAMES:%=$CONDIR/%}
 NPROC       = `nproc 2>/dev/null || echo 4`
 
 all:V: $BIN
+nudfu:V: $NUDFU_BIN
 
 $OBJDIR/%.o:Q: %.S
 	printf '\tAS\t%s\n' "$stem.S"
@@ -65,6 +78,40 @@ $OBJDIR/%.o:Q: %.c
 	$CC $CFLAGS -c $stem.c -o $target
 
 $OBJS_C: $HDRS
+$NUDFU_OBJS_C: $HDRS
+
+$NUDFU_OBJDIR/%.o:Q: %.S
+	printf '\tAS\t%s\n' "$stem.S"
+	d=`dirname "$target"`
+	i=0
+	while [ ! -d "$d" ] && [ "$i" -lt 5 ]; do
+		mkdir -p "$d" 2>/dev/null || true
+		i=$((i + 1))
+	done
+	[ -d "$d" ] || mkdir -p "$d"
+	$CC $ASFLAGS -c $stem.S -o $target
+
+$NUDFU_OBJDIR/%.o:Q: %.c
+	printf '\tCC\t%s\n' "$stem.c"
+	d=`dirname "$target"`
+	i=0
+	while [ ! -d "$d" ] && [ "$i" -lt 5 ]; do
+		mkdir -p "$d" 2>/dev/null || true
+		i=$((i + 1))
+	done
+	[ -d "$d" ] || mkdir -p "$d"
+	$CC $NUDFU_CFLAGS -c $stem.c -o $target
+
+$NUDFU_BIN:Q: $NUDFU_OBJS linker.ld
+	printf '\tLD\t%s\n' "$NUDFU_ELF"
+	extra_ldflags=""
+	if $LD --help 2>&1 | grep -q -- --no-warn-rwx-segments; then
+		extra_ldflags="--no-warn-rwx-segments"
+	fi
+	$LD $LDFLAGS $extra_ldflags $NUDFU_OBJS -o $NUDFU_ELF
+	printf '\tOBJCOPY\t%s\n' "$target"
+	$OBJCOPY -O binary $NUDFU_ELF $target
+	touch -A 01 "$target" 2>/dev/null || touch -d "+1 second" "$target" 2>/dev/null || true
 
 $BIN:Q: $OBJS linker.ld
 	printf '\tLD\t%s\n' "$ELF"
@@ -79,7 +126,7 @@ $BIN:Q: $OBJS linker.ld
 
 clean:VQ:
 	printf '\tCLEAN\n'
-	rm -rf $OBJDIR $BIN compile_flags.txt
+	rm -rf $OBJDIR $NUDFU_OBJDIR $BIN $NUDFU_BIN compile_flags.txt
 
 compile_flags.txt:Q: mkfile
 	printf "%s\n" $CFLAGS | tee compile_flags.txt

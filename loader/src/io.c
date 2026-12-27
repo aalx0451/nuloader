@@ -9,7 +9,9 @@
 #include <wdt.h>
 
 #include <stdcountof.h>
+#ifndef NUDFU
 #include <stddefer.h>
+#endif
 #include <string.h>
 
 constexpr uint32_t IO_BTN_POLL_US = 1'000u;
@@ -349,6 +351,7 @@ bool io_btn_wait_press_timeout(uint32_t timeout_ms, btn_id_t *out_btn)
     return false;
 }
 
+#ifndef NUDFU
 bool io_fs_init() { return fs_init(); }
 bool io_fs_ready() { return fs_is_ready(); }
 bool io_fs_info(fs_info_t *out) { return fs_get_info(out); }
@@ -422,3 +425,4 @@ bool io_fs_cat(const char *path, uint32_t max_bytes)
     }
     return true;
 }
+#endif

@@ -3,4 +3,6 @@ nuxec/compile_flags.txt
 nuxec/nuxec
 loader/compile_flags.txt
 loader/nuloader.bin
+loader/nudfu.bin
 loader/obj
+loader/obj-nudfu

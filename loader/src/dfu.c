@@ -1,13 +1,19 @@
+#ifndef NUDFU
 #include <boot.h>
 #include <config.h>
 #include <devicetree.h>
+#endif
 #include <dfu.h>
 #include <display.h>
 #include <exec.h>
+#ifndef NUDFU
 #include <fs.h>
+#endif
 #include <hw_regs.h>
 #include <io.h>
+#ifndef NUDFU
 #include <macho.h>
+#endif
 #include <mmio.h>
 #include <timer.h>
 #include <usb.h>
@@ -20,7 +26,9 @@ constexpr uint32_t SRAM_BASE_ADDR = 0x3400'0000u;
 constexpr uint32_t SRAM_MAX_SIZE = 0x0004'0000u;
 constexpr uint32_t IBEC_BASE_ADDR = 0x9ff0'0000u;
 constexpr uint32_t IBEC_MAX_SIZE = 0x000f'c000u;
+#ifndef NUDFU
 constexpr uint32_t DRAM_LOW_RESERVED_END = 0x8400'0000u;
+#endif
 
 constexpr uint32_t DFU_ST_IDLE = 2u;
 constexpr uint32_t DFU_ST_DNLOAD_IDLE = 5u;
@@ -35,6 +43,7 @@ constexpr uint8_t DFU_ERR_STALLEDPKT = 0x0fu;
 
 constexpr uint32_t POWER_HOLD_REBOOT_MS = 600u;
 
+#ifndef NUDFU
 constexpr uint32_t ENV_CAP = 24u;
 constexpr uint32_t ENV_NAME_LEN = 32u;
 constexpr uint32_t ENV_VAL_LEN = 256u;
@@ -48,6 +57,7 @@ typedef struct {
     bool used;
     uint8_t pad[3];
 } env_slot_t;
+#endif
 
 typedef struct {
     uint32_t rx_base;
@@ -90,9 +100,11 @@ typedef struct {
 
 static usb_session_ctx_t g_ctx;
 static checkm8_guard_t g_cm8;
+#ifndef NUDFU
 static macho_image_t g_pending_img;
 [[gnu::section(".noinit")]] static env_slot_t g_env[ENV_CAP];
 [[gnu::section(".noinit")]] static uint8_t g_lzss_win[4096u + 17u];
+#endif
 static char g_serial_str[128];
 static char g_nonce_str[64];
 
@@ -103,7 +115,9 @@ static inline uint32_t le32(const void *p)
     return v;
 }
 static inline uint32_t be32(const void *p) { return __builtin_bswap32(le32(p)); }
+#ifndef NUDFU
 static inline bool eq_ci(const char *a, const char *b) { return !strcasecmp(a, b); }
+#endif
 
 static void append_hex(char *dst, uint32_t cap, uint64_t val, uint32_t digits, bool upper)
 {
@@ -115,6 +129,7 @@ static void append_hex(char *dst, uint32_t cap, uint64_t val, uint32_t digits, b
         dst[pos] = '\0';
 }
 
+#ifndef NUDFU
 static bool parse_u32(const char *s, uint32_t *out)
 {
     if (s == nullptr || *s == '\0')
@@ -145,6 +160,7 @@ static bool parse_u32(const char *s, uint32_t *out)
     *out = val;
     return true;
 }
+#endif
 
 static void sha1_transform(uint32_t state[5], const uint8_t blk[64])
 {
@@ -222,10 +238,12 @@ static void sha1_calc(const void *data, uint32_t len, uint8_t out[20])
     }
 }
 
+#ifndef NUDFU
 static void ser_puts(const char *s) { usb_serial_write(s, (s == nullptr) ? 0u : strlen(s)); }
+#endif
 static void log_err(const char *msg) { printf("\x1b[31merror: %s\x1b[0m\n", msg); }
 
-static void init_usb_serial_id(bool recovery)
+static void init_usb_serial_id([[maybe_unused]] bool recovery)
 {
     uint32_t f0 = mmio_read32(CHIPID_BASE + 0x00u);
     uint32_t lo = mmio_read32(CHIPID_BASE + CHIPID_ECIDLO);
@@ -243,9 +261,11 @@ static void init_usb_serial_id(bool recovery)
                     ((uint64_t)((hi >> 2u) & 0xffu) << 8) | ((uint64_t)((lo >> 26u) & 0x3fu) << 2) |
                     (uint64_t)(hi & 0x3u);
 
+#ifndef NUDFU
     char srnm[20] = {};
     uint32_t srnm_got = fs_syscfg_copy('SrNm', srnm, 16u);
     srnm[(srnm_got < 16u) ? srnm_got : 16u] = '\0';
+#endif
 
     const struct {
         uint64_t val;
@@ -266,6 +286,9 @@ static void init_usb_serial_id(bool recovery)
         append_hex(
             g_serial_str, (uint32_t)sizeof(g_serial_str), fields[i].val, fields[i].digits, true);
     }
+#ifdef NUDFU
+    strlcat(g_serial_str, " SRTG:[nuloader]", (uint32_t)sizeof(g_serial_str));
+#else
     if (!recovery)
         strlcat(g_serial_str, " SRTG:[nuloader]", (uint32_t)sizeof(g_serial_str));
     if (srnm[0] != '\0' && strlen(g_serial_str) + 26u <= 126u) {
@@ -273,6 +296,7 @@ static void init_usb_serial_id(bool recovery)
         strlcat(g_serial_str, srnm, (uint32_t)sizeof(g_serial_str));
         strlcat(g_serial_str, "]", (uint32_t)sizeof(g_serial_str));
     }
+#endif
 
     if ((scratch0 & 2u) == 0u) {
         uint64_t z = timer_ticks() ^ ((uint64_t)lo << 32) ^ (uint64_t)hi ^ 0x9e37'79b9'7f4a'7c15ull;
@@ -343,6 +367,7 @@ static bool img3_unwrap_data(uint32_t *in_out_addr, uint32_t *in_out_len, const 
     return true;
 }
 
+#ifndef NUDFU
 static uint32_t calc_adler32(const uint8_t *buf, uint32_t len)
 {
     uint32_t s1 = 1u, s2 = 0u;
@@ -416,6 +441,7 @@ static bool decompress_complzss(const uint8_t *src,
     *out_len = out;
     return true;
 }
+#endif
 
 static bool mem_contains(const uint8_t *buf, uint32_t len, const uint8_t *pat, uint32_t pat_len)
 {
@@ -532,6 +558,7 @@ static bool prepare_raw_payload(uint32_t src,
     return true;
 }
 
+#ifndef NUDFU
 static bool pick_region(uint32_t size,
                         const uint32_t avoid[][2],
                         uint32_t avoid_cnt,
@@ -562,6 +589,7 @@ static bool pick_region(uint32_t size,
     }
     return false;
 }
+#endif
 
 // DFU callbacks
 static void dfu_cb_reset_state(bool abort, [[maybe_unused]] void *ctx)
@@ -732,6 +760,7 @@ static void dfu_cb_bus_reset([[maybe_unused]] void *ctx)
 
 static void common_cb_event(const char *msg, [[maybe_unused]] void *ctx) { printf("%s\n", msg); }
 
+#ifndef NUDFU
 // Recovery environment & commands
 static env_slot_t *env_find(const char *name)
 {
@@ -1363,6 +1392,7 @@ static void usb_poll_for_us(uint32_t us)
     for (auto t = timer_timeout_start_us(us); !timer_timeout_expired(t);)
         usb_poll();
 }
+#endif
 
 [[noreturn]] static void launch_raw_payload(const exec_params_t *params, uint32_t tramp)
 {
@@ -1372,6 +1402,7 @@ static void usb_poll_for_us(uint32_t us)
     exec_jump_relocated(params, tramp);
 }
 
+#ifndef NUDFU
 static void handle_pending_recovery_actions()
 {
     if (g_ctx.pending_reboot) {
@@ -1440,22 +1471,31 @@ static void handle_pending_recovery_actions()
         log_err("fsboot failed");
     }
 }
+#endif
 
-static bool run_usb_loop(bool is_recovery)
+static bool run_usb_loop([[maybe_unused]] bool is_recovery)
 {
     btn_wait_release(BTN_POWER);
 
     for (;;) {
         usb_poll();
 
-        if (!is_recovery) {
+#ifndef NUDFU
+        if (!is_recovery)
+#endif
+        {
             bool cable = usb_cable_connected();
             if (g_cm8.last_cable && !cable)
                 memset_explicit(&g_cm8, 0, (uint32_t)sizeof(g_cm8));
             g_cm8.last_cable = cable;
         }
 
-        if (!is_recovery && g_ctx.dfu_done) {
+#ifndef NUDFU
+        if (!is_recovery && g_ctx.dfu_done)
+#else
+        if (g_ctx.dfu_done)
+#endif
+        {
             exec_params_t params = {};
             uint32_t tramp = 0u;
             const char *err = nullptr;
@@ -1473,8 +1513,10 @@ static bool run_usb_loop(bool is_recovery)
             g_ctx.dfu_done = false;
         }
 
+#ifndef NUDFU
         if (is_recovery)
             handle_pending_recovery_actions();
+#endif
 
         if (btn_pressed(BTN_POWER)) {
             uint32_t held_ms = 0u;
@@ -1488,10 +1530,14 @@ static bool run_usb_loop(bool is_recovery)
                 usb_quiesce();
                 io_reboot();
             }
+#ifndef NUDFU
             btn_wait_release(BTN_POWER);
             usb_quiesce();
             io_console_reset();
             return false;
+#else
+            btn_wait_release(BTN_POWER);
+#endif
         }
     }
 }
@@ -1508,6 +1554,7 @@ static bool usb_fatal_no_mem(const char *msg)
     return false;
 }
 
+#ifndef NUDFU
 static void pick_first_region(const uint32_t *sizes,
                               size_t n,
                               uint32_t avoid[3][2],
@@ -1525,6 +1572,7 @@ static void pick_first_region(const uint32_t *sizes,
         }
     }
 }
+#endif
 
 bool dfu_boot()
 {
@@ -1547,7 +1595,11 @@ bool dfu_boot()
 
     io_set_color(0xffe5'e5e5u, 0xff00'0000u);
     io_clear();
+#ifdef NUDFU
+    puts("\x1b[1;36mnuloader dfu\x1b[0m  \x1b[90m(Hold Power: reboot)\x1b[0m\n");
+#else
     puts("\x1b[1;36mnuloader dfu\x1b[0m  \x1b[90m(Power: exit, Hold Power: reboot)\x1b[0m\n");
+#endif
 
     static const usb_callbacks_t DFU_CBS = {
         .on_dfu_dnload_start = dfu_cb_dnload_start,
@@ -1567,6 +1619,7 @@ bool dfu_boot()
     return run_usb_loop(false);
 }
 
+#ifndef NUDFU
 bool recovery_boot()
 {
     memset_explicit(&g_ctx, 0, (uint32_t)sizeof(g_ctx));
@@ -1606,3 +1659,4 @@ bool recovery_boot()
     puts(usb_cable_connected() ? "usb: waiting for host" : "usb: waiting for cable");
     return run_usb_loop(true);
 }
+#endif

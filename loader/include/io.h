@@ -1,6 +1,8 @@
 #pragma once
 
+#ifndef NUDFU
 #include <fs.h>
+#endif
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -53,6 +55,7 @@ btn_id_t btn_wait_press();
 btn_id_t io_btn_wait_click();
 bool io_btn_wait_press_timeout(uint32_t timeout_ms, btn_id_t *out_btn);
 
+#ifndef NUDFU
 // filesystem
 bool io_fs_init();
 bool io_fs_ready();
@@ -75,3 +78,4 @@ bool io_fs_dir_next(fs_dir_t *dir, fs_dir_entry_t *out);
 bool io_fs_list_dir(const char *path, fs_dir_cb_t cb, void *ctx);
 bool io_fs_ls(const char *path);
 bool io_fs_cat(const char *path, uint32_t max_bytes);
+#endif

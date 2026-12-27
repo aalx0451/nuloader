@@ -1,3 +1,20 @@
+#ifdef NUDFU
+#include <dfu.h>
+#include <io.h>
+#include <mmu.h>
+
+[[noreturn]] void nuloader_main();
+
+[[noreturn]] void nuloader_main()
+{
+    mmu_init();
+    io_init();
+    io_set_backlight(true, IO_BL_LEVEL_MAX);
+
+    for (;;)
+        dfu_boot();
+}
+#else
 #include <boot.h>
 #include <config.h>
 #include <io.h>
@@ -33,3 +50,4 @@ static void boot_early_init()
         boot_execute(&g_entries[selected]);
     }
 }
+#endif
