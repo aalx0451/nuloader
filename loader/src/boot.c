@@ -41,10 +41,6 @@ constexpr uint32_t AIC_REG_IPI_MASK_CLR_BASE = 0x5028u;
 constexpr uint32_t AIC_CPU_STRIDE = 0x0080u;
 
 constexpr uintptr_t PL310_BASE = 0x3e00'0000u;
-constexpr uint32_t PL310_REG_TYPE = 0x0004u;
-constexpr uint32_t PL310_REG_CTRL = 0x0100u;
-constexpr uint32_t PL310_REG_CACHE_SYNC = 0x0730u;
-constexpr uint32_t PL310_REG_CLEAN_INV_WAY = 0x07fcu;
 constexpr uint32_t PL310_REG_FILTER_START = 0x0c00u;
 constexpr uint32_t PL310_REG_FILTER_END = 0x0c04u;
 
@@ -81,28 +77,7 @@ static_assert(sizeof(xnu_boot_args_t) == 0x138u, "xnu_boot_args_t size mismatch"
 
 static void quiesce_miu_and_pl310()
 {
-    if (mmio_read32(PL310_BASE + PL310_REG_CTRL) & 1u) {
-        // Drain and disable L1 D-cache before cleaning/disabling PL310 so dirty lines reach DRAM.
-        mmu_dcache_disable_and_clean_all();
-
-        uint32_t way_mask =
-            (mmio_read32(PL310_BASE + PL310_REG_TYPE) & (1u << 18)) ? 0xffffu : 0x00ffu;
-
-        mmio_write32(PL310_BASE + PL310_REG_CLEAN_INV_WAY, way_mask);
-        for (uint32_t i = 0u;
-             i < 1'000'000u && (mmio_read32(PL310_BASE + PL310_REG_CLEAN_INV_WAY) & way_mask);
-             i++) {
-        }
-
-        mmio_write32(PL310_BASE + PL310_REG_CACHE_SYNC, 0u);
-        for (uint32_t i = 0u;
-             i < 1'000'000u && (mmio_read32(PL310_BASE + PL310_REG_CACHE_SYNC) & 1u);
-             i++) {
-        }
-
-        mmio_write32(PL310_BASE + PL310_REG_CTRL, 0u);
-        mmio_barrier();
-    }
+    (void)mmu_quiesce_l1_and_pl310();
 
     mmio_write32(CIF_BASE + CIF_REG_RTLIMIT, 0x0000'0808u);
     mmio_write32(CIF_BASE + CIF_REG_WTLIMIT, 0x0000'0808u);

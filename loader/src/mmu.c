@@ -110,39 +110,82 @@ void mmu_init()
                      : "r0", "r1", "cc", "memory");
 }
 
-void mmu_dcache_disable_and_clean_all()
+[[gnu::naked]] bool mmu_quiesce_l1_and_pl310()
 {
-    __asm__ volatile("mrc p15, 0, r0, c1, c0, 0\n"
-                     "tst r0, #4\n"
+    // Entire L1-disable -> L1-clean/inv -> PL310-clean/inv -> sync -> PL310-off
+    // sequence runs in caller-saved registers only (no stack or DRAM traffic).
+    __asm__ volatile("movw r0, #0x0000\n"
+                     "movt r0, #0x3e00\n"
+                     "ldr ip, [r0, #0x100]\n" // PL310_REG_CTRL
+                     "tst ip, #1\n"
+                     "moveq r0, #1\n"
+                     "bxeq lr\n"
+                     "cpsid aif\n"
+                     "mrc p15, 0, ip, c1, c0, 0\n" // SCTLR
+                     "tst ip, #4\n"
                      "beq 3f\n"
-                     "bic r0, r0, #4\n"
-                     "mcr p15, 0, r0, c1, c0, 0\n"
+                     "bic ip, ip, #4\n" // clear SCTLR.C
+                     "mcr p15, 0, ip, c1, c0, 0\n"
                      "dsb sy\n"
                      "isb\n"
-                     "mov r1, #0\n"
-                     "mcr p15, 2, r1, c0, c0, 0\n"
+                     "mov r0, #0\n"
+                     "mcr p15, 2, r0, c0, c0, 0\n" // CSSELR = L1 D-cache
                      "isb\n"
-                     "mrc p15, 1, r1, c0, c0, 0\n"
-                     "and r2, r1, #7\n"
-                     "add r2, r2, #4\n"
-                     "ubfx r3, r1, #3, #10\n"
-                     "clz r4, r3\n"
-                     "ubfx r5, r1, #13, #15\n"
-                     "1: mov r6, r5\n"
-                     "2: lsl r12, r3, r4\n"
-                     "lsl r1, r6, r2\n"
-                     "orr r12, r12, r1\n"
-                     "mcr p15, 0, r12, c7, c14, 2\n"
-                     "subs r6, r6, #1\n"
-                     "bge 2b\n"
+                     "mrc p15, 1, ip, c0, c0, 0\n" // CCSIDR
+                     "ubfx r0, ip, #3, #10\n"      // r0 = max way
+                     "and r1, ip, #7\n"
+                     "add r1, r1, #4\n" // r1 = line shift
+                     "clz r2, r0\n"     // r2 = way shift
+                     "1:\n"
+                     "mrc p15, 1, ip, c0, c0, 0\n" // CCSIDR
+                     "ubfx r3, ip, #13, #15\n"     // r3 = max set
+                     "2:\n"
+                     "lsl ip, r0, r2\n"
+                     "orr ip, ip, r3, lsl r1\n"
+                     "mcr p15, 0, ip, c7, c14, 2\n" // DCCISW
                      "subs r3, r3, #1\n"
+                     "bge 2b\n"
+                     "subs r0, r0, #1\n"
                      "bge 1b\n"
                      "dsb sy\n"
-                     "isb\n"
                      "3:\n"
-                     :
-                     :
-                     : "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r12", "cc", "memory");
+                     "movw r0, #0x0000\n"
+                     "movt r0, #0x3e00\n"
+                     "mov r1, #1\n"           // status = ok
+                     "ldr ip, [r0, #0x004]\n" // PL310_REG_TYPE
+                     "mov r2, #0x00ff\n"
+                     "tst ip, #(1 << 18)\n"
+                     "movwne r2, #0xffff\n"
+                     "str r2, [r0, #0x7fc]\n" // PL310_REG_CLEAN_INV_WAY
+                     "movw r3, #0x4240\n"     // 1,000,000 = 0x000f4240
+                     "movt r3, #0x000f\n"
+                     "4:\n"
+                     "ldr ip, [r0, #0x7fc]\n"
+                     "tst ip, r2\n"
+                     "beq 5f\n"
+                     "subs r3, r3, #1\n"
+                     "bne 4b\n"
+                     "mov r1, #0\n" // CLEAN_INV_WAY timed out
+                     "5:\n"
+                     "mov ip, #0\n"
+                     "str ip, [r0, #0x730]\n" // PL310_REG_CACHE_SYNC
+                     "movw r3, #0x4240\n"
+                     "movt r3, #0x000f\n"
+                     "6:\n"
+                     "ldr ip, [r0, #0x730]\n"
+                     "tst ip, #1\n"
+                     "beq 7f\n"
+                     "subs r3, r3, #1\n"
+                     "bne 6b\n"
+                     "mov r1, #0\n" // CACHE_SYNC timed out
+                     "7:\n"
+                     "mov ip, #0\n"
+                     "str ip, [r0, #0x100]\n" // PL310_REG_CTRL = 0
+                     "ldr ip, [r0, #0x100]\n" // readback barrier
+                     "dsb sy\n"
+                     "isb\n"
+                     "mov r0, r1\n"
+                     "bx lr\n");
 }
 
 void mmu_dcache_clean_range(const void *addr, uint32_t len)

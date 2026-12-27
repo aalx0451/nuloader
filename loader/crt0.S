@@ -8,6 +8,8 @@
 _start:
     cpsid   aif
 
+    bl      mmu_quiesce_l1_and_pl310
+
     mov     r0, #0
     mcr     p15, 0, r0, c7, c5, 0    // ICIALLU
     mcr     p15, 0, r0, c7, c5, 6    // BPIALL
