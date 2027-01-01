@@ -4,7 +4,11 @@
 #include <macho.h>
 
 bool boot_execute(const boot_entry_t *entry);
-bool boot_xnu_from_fs(const char *kernel_path, const char *dt_path, const char *bootargs);
+bool boot_execute_nowait(const boot_entry_t *entry, const char **err_msg);
+bool boot_xnu_from_fs(const char *kernel_path,
+                      const char *dt_path,
+                      const char *bootargs,
+                      const char **err_msg);
 bool boot_xnu_mem(const macho_image_t *img,
                   const void *dt_src,
                   uint32_t dt_raw_size,

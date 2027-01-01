@@ -1593,9 +1593,10 @@ static void handle_pending_recovery_actions()
         const char *kp = rec_env_get("boot-path");
         if (kp == nullptr || !io_fs_is_file(kp))
             kp = "/boot/mach_kernel";
-        boot_xnu_from_fs(kp, "/boot/DeviceTree.bin", rec_env_get("boot-args"));
+        const char *err = nullptr;
+        boot_xnu_from_fs(kp, "/boot/DeviceTree.bin", rec_env_get("boot-args"), &err);
         puts(REC_BANNER);
-        log_err("fsboot failed");
+        log_err((err != nullptr) ? err : "fsboot failed");
     }
 }
 #endif

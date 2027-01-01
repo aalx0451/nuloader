@@ -963,20 +963,22 @@ static void cmd_boot_or_exec(const char *cmd, uint32_t argc, char *const argv[])
             g_acm.pending = ACM_PEND_REBOOT;
             return;
         }
+        [[maybe_unused]] const char *err = nullptr;
         timer_delay_us(20'000u);
         acm_stop();
         io_console_reset();
-        (void)boot_execute(&g_entries[idx]);
+        boot_execute_nowait(&g_entries[idx], &err);
         acm_start();
         g_acm.need_menu_redraw = true;
         return;
     }
     if (eq_ci(cmd, "bootxnu") && argc >= 2u) {
+        [[maybe_unused]] const char *err = nullptr;
         timer_delay_us(20'000u);
         acm_stop();
         io_console_reset();
-        (void)boot_xnu_from_fs(
-            argv[1], (argc >= 3u) ? argv[2] : nullptr, (argc >= 4u) ? argv[3] : nullptr);
+        boot_xnu_from_fs(
+            argv[1], (argc >= 3u) ? argv[2] : nullptr, (argc >= 4u) ? argv[3] : nullptr, &err);
         acm_start();
         g_acm.need_menu_redraw = true;
         return;
@@ -994,10 +996,11 @@ static void cmd_boot_or_exec(const char *cmd, uint32_t argc, char *const argv[])
                             .has_entry_addr = (argc >= 4u),
                             .quiesce_display = true};
         strlcpy(ent.kernel, argv[1], (uint32_t)sizeof(ent.kernel));
+        [[maybe_unused]] const char *err = nullptr;
         timer_delay_us(20'000u);
         acm_stop();
         io_console_reset();
-        (void)boot_execute(&ent);
+        boot_execute_nowait(&ent, &err);
         acm_start();
         g_acm.need_menu_redraw = true;
         return;

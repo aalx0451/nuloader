@@ -191,6 +191,15 @@ static void boot_error(const char *msg)
     io_btn_wait_click();
 }
 
+static bool boot_fail(const char *msg, const char **err_msg)
+{
+    if (err_msg != nullptr)
+        *err_msg = msg;
+    else
+        boot_error(msg);
+    return false;
+}
+
 static void boot_quiesce_display()
 {
     io_set_backlight(false, 0u);
@@ -244,18 +253,15 @@ static bool boot_read_open_file(fs_file_t *f,
     return true;
 }
 
-static bool boot_raw(const boot_entry_t *entry)
+static bool boot_raw(const boot_entry_t *entry, const char **err_msg)
 {
-    if (!entry->has_load_addr) {
-        boot_error("raw entry requires load_addr");
-        return false;
-    }
+    if (!entry->has_load_addr)
+        return boot_fail("raw entry requires load_addr", err_msg);
 
     fs_file_t kf;
     if (!io_fs_open(&kf, entry->kernel) || kf.size == 0ull || kf.size > MAX_IMAGE_SIZE) {
         io_fs_close(&kf);
-        boot_error("kernel not found or invalid size");
-        return false;
+        return boot_fail("kernel not found or invalid size", err_msg);
     }
     defer io_fs_close(&kf);
 
@@ -263,42 +269,28 @@ static bool boot_raw(const boot_entry_t *entry)
     uint32_t load_addr = entry->load_addr;
     uint32_t entry_addr = entry->has_entry_addr ? entry->entry_addr : load_addr;
 
-    if (!exec_in_dram(load_addr, size)) {
-        boot_error("load_addr outside DRAM");
-        return false;
-    }
-    if (!exec_in_dram(entry_addr & ~1u, (entry_addr & 1u) ? 2u : 4u)) {
-        boot_error("entry_addr outside DRAM");
-        return false;
-    }
-    if (((entry_addr & 1u) == 0u) && ((entry_addr & 3u) != 0u)) {
-        boot_error("ARM entry_addr must be 4-byte aligned");
-        return false;
-    }
-    if (exec_ranges_overlap(load_addr, size, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE)) {
-        boot_error("load_addr overlaps VRAM/PRAM");
-        return false;
-    }
+    if (!exec_in_dram(load_addr, size))
+        return boot_fail("load_addr outside DRAM", err_msg);
+    if (!exec_in_dram(entry_addr & ~1u, (entry_addr & 1u) ? 2u : 4u))
+        return boot_fail("entry_addr outside DRAM", err_msg);
+    if (((entry_addr & 1u) == 0u) && ((entry_addr & 3u) != 0u))
+        return boot_fail("ARM entry_addr must be 4-byte aligned", err_msg);
+    if (exec_ranges_overlap(load_addr, size, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE))
+        return boot_fail("load_addr overlaps VRAM/PRAM", err_msg);
 
     uint32_t staging_addr = 0u, tramp_addr = 0u;
-    if (!exec_pick_staging(size, load_addr, size, &staging_addr)) {
-        boot_error("no safe staging buffer in DRAM");
-        return false;
-    }
-    if (!exec_pick_trampoline(load_addr, size, staging_addr, size, &tramp_addr)) {
-        boot_error("no safe trampoline page in DRAM");
-        return false;
-    }
+    if (!exec_pick_staging(size, load_addr, size, &staging_addr))
+        return boot_fail("no safe staging buffer in DRAM", err_msg);
+    if (!exec_pick_trampoline(load_addr, size, staging_addr, size, &tramp_addr))
+        return boot_fail("no safe trampoline page in DRAM", err_msg);
 
     io_set_color(0xffe5'e5e5u, 0xff00'0000u);
     io_clear();
     printf("Loading %s (%u bytes) -> 0x%08x...\n", entry->kernel, size, load_addr);
 
-    const char *err_msg = nullptr;
-    if (!boot_read_open_file(&kf, staging_addr, size, &err_msg)) {
-        boot_error((err_msg != nullptr) ? err_msg : "disk read failed");
-        return false;
-    }
+    const char *read_err = nullptr;
+    if (!boot_read_open_file(&kf, staging_addr, size, &read_err))
+        return boot_fail((read_err != nullptr) ? read_err : "disk read failed", err_msg);
     if (entry->quiesce_display)
         boot_quiesce_display();
 
@@ -556,7 +548,7 @@ bool boot_xnu_mem(const macho_image_t *img,
                              err_msg);
 }
 
-static bool boot_xnu(const boot_entry_t *entry)
+static bool boot_xnu(const boot_entry_t *entry, const char **err_msg)
 {
     const char *dt_path =
         (entry->devicetree[0] != '\0') ? entry->devicetree : "/boot/DeviceTree.bin";
@@ -566,34 +558,27 @@ static bool boot_xnu(const boot_entry_t *entry)
     printf("Loading kernel %s...\n", entry->kernel);
 
     macho_image_t img;
-    const char *err_msg = nullptr;
-    if (!macho_load(entry->kernel, DRAM_BASE, &img, &err_msg)) {
-        boot_error((err_msg != nullptr) ? err_msg : "Mach-O load failed");
-        return false;
-    }
+    const char *local_err = nullptr;
+    if (!macho_load(entry->kernel, DRAM_BASE, &img, &local_err))
+        return boot_fail((local_err != nullptr) ? local_err : "Mach-O load failed", err_msg);
     printf("Loaded %u segments, entry=0x%08x\n", img.seg_count, img.entry_phys);
 
     fs_file_t dt_file;
     if (!io_fs_open(&dt_file, dt_path) || dt_file.size == 0ull || dt_file.size > MAX_DT_SIZE) {
         io_fs_close(&dt_file);
-        boot_error("DeviceTree not found or invalid size");
-        return false;
+        return boot_fail("DeviceTree not found or invalid size", err_msg);
     }
     defer io_fs_close(&dt_file);
 
     uint32_t dt_raw_size = (uint32_t)dt_file.size, dt_phys = 0u, dt_alloc_size = 0u;
-    if (!boot_alloc_dt(&img, dt_raw_size, &dt_phys, &dt_alloc_size, &err_msg)) {
-        boot_error(err_msg);
-        return false;
-    }
+    if (!boot_alloc_dt(&img, dt_raw_size, &dt_phys, &dt_alloc_size, &local_err))
+        return boot_fail(local_err, err_msg);
     printf("Loading DeviceTree %s -> 0x%08x (%u B)...\n", dt_path, dt_phys, dt_raw_size);
     if (dt_alloc_size > dt_raw_size)
         memset_explicit(
             (uint8_t *)(uintptr_t)dt_phys + dt_raw_size, 0, dt_alloc_size - dt_raw_size);
-    if (!boot_read_open_file(&dt_file, dt_phys, dt_raw_size, &err_msg)) {
-        boot_error((err_msg != nullptr) ? err_msg : "DeviceTree read failed");
-        return false;
-    }
+    if (!boot_read_open_file(&dt_file, dt_phys, dt_raw_size, &local_err))
+        return boot_fail((local_err != nullptr) ? local_err : "DeviceTree read failed", err_msg);
 
     uint32_t rd_size = 0u;
     const char *rd_path = nullptr;
@@ -608,8 +593,7 @@ static bool boot_xnu(const boot_entry_t *entry)
         if (!io_fs_open(&rd_file, entry->ramdisk) || rd_file.size == 0ull ||
             rd_file.size > MAX_IMAGE_SIZE) {
             io_fs_close(&rd_file);
-            boot_error("ramdisk not found or invalid size");
-            return false;
+            return boot_fail("ramdisk not found or invalid size", err_msg);
         }
         rd_fp = &rd_file;
         rd_size = (uint32_t)rd_file.size;
@@ -630,34 +614,32 @@ static bool boot_xnu(const boot_entry_t *entry)
                            entry->debug,
                            entry->quiesce_display,
                            true,
-                           &err_msg)) {
-        boot_error((err_msg != nullptr) ? err_msg : "XNU boot failed");
-        return false;
+                           &local_err)) {
+        return boot_fail((local_err != nullptr) ? local_err : "XNU boot failed", err_msg);
     }
     return true;
 }
 
-bool boot_xnu_from_fs(const char *kernel_path, const char *dt_path, const char *bootargs)
+bool boot_xnu_from_fs(const char *kernel_path,
+                      const char *dt_path,
+                      const char *bootargs,
+                      const char **err_msg)
 {
-    if (kernel_path == nullptr) {
-        boot_error("null kernel path");
-        return false;
-    }
+    if (kernel_path == nullptr)
+        return boot_fail("null kernel path", err_msg);
     boot_entry_t ent = {.type = BOOT_TYPE_XNU};
     strlcpy(ent.kernel, kernel_path, (uint32_t)sizeof(ent.kernel));
     if (dt_path != nullptr)
         strlcpy(ent.devicetree, dt_path, (uint32_t)sizeof(ent.devicetree));
     if (bootargs != nullptr)
         strlcpy(ent.bootargs, bootargs, (uint32_t)sizeof(ent.bootargs));
-    return boot_xnu(&ent);
+    return boot_xnu(&ent, err_msg);
 }
 
-bool boot_execute(const boot_entry_t *entry)
+bool boot_execute_nowait(const boot_entry_t *entry, const char **err_msg)
 {
-    if (entry == nullptr) {
-        boot_error("null boot entry");
-        return false;
-    }
+    if (entry == nullptr)
+        return boot_fail("null boot entry", err_msg);
     if (entry->type == BOOT_TYPE_DFU) {
         return dfu_boot();
     } else if (entry->type == BOOT_TYPE_RECOVERY) {
@@ -665,11 +647,12 @@ bool boot_execute(const boot_entry_t *entry)
     } else if (entry->type == BOOT_TYPE_REBOOT) {
         io_reboot();
     } else if (entry->type == BOOT_TYPE_RAW) {
-        return boot_raw(entry);
+        return boot_raw(entry, err_msg);
     } else if (entry->type == BOOT_TYPE_XNU) {
-        return boot_xnu(entry);
+        return boot_xnu(entry, err_msg);
     } else {
-        boot_error("unknown boot entry type");
-        return false;
+        return boot_fail("unknown boot entry type", err_msg);
     }
 }
+
+bool boot_execute(const boot_entry_t *entry) { return boot_execute_nowait(entry, nullptr); }
