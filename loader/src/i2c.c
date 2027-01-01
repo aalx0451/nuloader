@@ -82,7 +82,7 @@ void i2c0_init()
 
 bool i2c0_write_reg8(uint8_t addr7, uint8_t reg, uint8_t val)
 {
-    defer(void) i2c0_wait_idle();
+    defer i2c0_wait_idle();
     if (!i2c0_start_reg(addr7, reg))
         return false;
     i2c_wr(I2C_REG_TX, I2C_TX_STOP | val);
@@ -98,7 +98,7 @@ bool i2c0_read_reg8(uint8_t addr7, uint8_t reg, uint8_t *out)
 {
     if (out == nullptr)
         return false;
-    defer(void) i2c0_wait_idle();
+    defer i2c0_wait_idle();
 
     if (!i2c0_start_reg(addr7, reg))
         return false;

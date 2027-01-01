@@ -283,7 +283,7 @@ static bool acm_write_all(const void *data, uint32_t len)
 static void acm_puts(const char *s)
 {
     if (s != nullptr && s[0] != '\0')
-        (void)acm_write_all(s, (uint32_t)strlen(s));
+        acm_write_all(s, (uint32_t)strlen(s));
 }
 static void acm_crlf(const char *s)
 {
@@ -414,7 +414,7 @@ static uint32_t f_num(uint32_t pos,
     va_end(ap);
     uint32_t n = (pos < sizeof(g_fmt_buf)) ? pos : ((uint32_t)sizeof(g_fmt_buf) - 1u);
     g_fmt_buf[n] = '\0';
-    (void)acm_write_all(g_fmt_buf, n);
+    acm_write_all(g_fmt_buf, n);
 }
 
 static void acm_err(const char *m) { acm_printf("\x1b[31merr: %s\x1b[0m\r\n", m); }
@@ -448,7 +448,7 @@ static void acm_hexdump(const void *data, uint32_t len, uint64_t base)
         acm_puts("|");
         for (uint32_t i = 0u; i < 16u && off + i < len; i++) {
             char c = (p[off + i] >= 0x20u && p[off + i] <= 0x7eu) ? (char)p[off + i] : '.';
-            (void)acm_write_all(&c, 1u);
+            acm_write_all(&c, 1u);
         }
         acm_crlf("|");
     }
@@ -1274,7 +1274,7 @@ static void acm_exec_single(char *line)
         uint32_t a = 0u, n = 0u;
         if (parse_u32(argv[1], &a) && parse_u32(argv[2], &n) && exec_in_dram(a, n)) {
             acm_printf("DATA %u\r\n", n);
-            (void)acm_write_all((const void *)(uintptr_t)a, n);
+            acm_write_all((const void *)(uintptr_t)a, n);
         } else
             acm_err("invalid DRAM range");
     } else if (eq_ci(c, "mput") && argc >= 3u) {
@@ -1915,7 +1915,7 @@ void acm_poll()
             timer_delay_us(20'000u);
             acm_stop();
             io_console_reset();
-            (void)((p == ACM_PEND_DFU) ? dfu_boot() : recovery_boot());
+            (p == ACM_PEND_DFU) ? dfu_boot() : recovery_boot();
             acm_start();
             g_acm.need_menu_redraw = true;
         }

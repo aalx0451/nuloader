@@ -73,7 +73,7 @@ static_assert(sizeof(xnu_boot_args_t) == 0x138u, "xnu_boot_args_t size mismatch"
 
 static void quiesce_miu_and_pl310()
 {
-    (void)mmu_quiesce_l1_and_pl310();
+    mmu_quiesce_l1_and_pl310();
 
     mmio_write32(CIF_BASE + CIF_REG_RTLIMIT, 0x0000'0808u);
     mmio_write32(CIF_BASE + CIF_REG_WTLIMIT, 0x0000'0808u);

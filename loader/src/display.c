@@ -31,9 +31,9 @@ static bool rgb_wait(uint32_t reg, uint32_t mask, uint32_t want)
 
 static void display_configure_pixel_clocks()
 {
-    (void)pmgr_clk_ensure_enabled(PMGR_CLK_VID0);
-    (void)pmgr_clk_ensure_enabled(PMGR_CLK_VID1);
-    (void)pmgr_clk_ensure_enabled(PMGR_CLK_DISP_DIV2);
+    pmgr_clk_ensure_enabled(PMGR_CLK_VID0);
+    pmgr_clk_ensure_enabled(PMGR_CLK_VID1);
+    pmgr_clk_ensure_enabled(PMGR_CLK_DISP_DIV2);
 
     uint32_t pll3_hz = pmgr_get_pll3_freq();
     if (pll3_hz < DISPLAY_PIXCLK_HZ)
@@ -62,8 +62,8 @@ static void display_configure_pixel_clocks()
         }
     }
 
-    (void)pmgr_clk_set_div(PMGR_CLK_VID1, best_d1);
-    (void)pmgr_clk_set_div(PMGR_CLK_DISP_DIV2, best_d2);
+    pmgr_clk_set_div(PMGR_CLK_VID1, best_d1);
+    pmgr_clk_set_div(PMGR_CLK_DISP_DIV2, best_d2);
 }
 
 static void rgbout_enable(bool enable)
@@ -73,7 +73,7 @@ static void rgbout_enable(bool enable)
         rgb_wr(RGBOUT_REG_EN, val | 1u);
     } else {
         rgb_wr(RGBOUT_REG_EN, val & ~1u);
-        (void)rgb_wait(RGBOUT_REG_EN, 2u, 2u);
+        rgb_wait(RGBOUT_REG_EN, 2u, 2u);
     }
 }
 

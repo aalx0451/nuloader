@@ -199,8 +199,8 @@ void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info)
     bool voltage_ok = has_b0 && buck0 >= 0xb8u && has_b2 && buck2 >= 0xb0u;
     bool pll0_ok = voltage_ok &&
                    pmgr_ensure_pll_locked(PMGR_PLL0_CTL, PMGR_PLL0_PARAM, 6u, 250u, 1u, 13u, true);
-    (void)pmgr_ensure_pll_locked(PMGR_PLL2_CTL, PMGR_PLL2_PARAM, 6u, 200u, 2u, 28u, false);
-    (void)pmgr_ensure_pll_locked(PMGR_PLL3_OFFSET, PMGR_PLL3_PARAM, 4u, 171u, 1u, 28u, false);
+    pmgr_ensure_pll_locked(PMGR_PLL2_CTL, PMGR_PLL2_PARAM, 6u, 200u, 2u, 28u, false);
+    pmgr_ensure_pll_locked(PMGR_PLL3_OFFSET, PMGR_PLL3_PARAM, 4u, 171u, 1u, 28u, false);
 
     pmgr_wr(PMGR_PLL_GATES, pmgr_rd(PMGR_PLL_GATES) | (1u << 3));
 
@@ -226,7 +226,7 @@ void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info)
                 pmgr_rd(off2 + 8u) != K94_PERF_STATES[0][2]) {
                 if (pmgr_write_wait(PMGR_BASE + PMGR_PERF_STATE_CTL, 3u, PMGR_PERF_STATE_PENDING)) {
                     pmgr_write_perf_slot(2u, K94_PERF_STATES[0]);
-                    (void)pmgr_write_wait(
+                    pmgr_write_wait(
                         PMGR_BASE + PMGR_PERF_STATE_CTL, 2u, PMGR_PERF_STATE_PENDING);
                 }
             }
@@ -237,7 +237,7 @@ void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info)
         pmgr_wr(PMGR_SCRATCH1, 0x5432'5032u);
 
     if (pll0_ok && (pmgr_rd(PMGR_PLL0_CTL) & PMGR_PLL_REAL_LOCK))
-        (void)pmgr_write_wait(PMGR_BASE + PMGR_CPU_CLK_CFG, 0x9001'1041u, PMGR_CLK_PENDING);
+        pmgr_write_wait(PMGR_BASE + PMGR_CPU_CLK_CFG, 0x9001'1041u, PMGR_CLK_PENDING);
 
     if (pmgr_rd(PMGR_PLL3_OFFSET) & PMGR_PLL_REAL_LOCK) {
         static constexpr struct {

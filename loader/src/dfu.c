@@ -1790,7 +1790,7 @@ bool recovery_boot()
         ac++;
     }
     g_rec_pic_buf = 0u;
-    (void)pick_region(REC_PIC_MAX_SIZE, avoid, ac, DRAM_LOW_RESERVED_END, &g_rec_pic_buf);
+    pick_region(REC_PIC_MAX_SIZE, avoid, ac, DRAM_LOW_RESERVED_END, &g_rec_pic_buf);
 
     if (g_ctx.rx_cap == 0u || g_ctx.work_cap == 0u || g_ctx.rd_cap == 0u || g_ctx.dt_cap == 0u ||
         g_rec_pic_buf == 0u)

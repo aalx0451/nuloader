@@ -98,7 +98,7 @@ void mipi_dsim_quiesce()
     mipi_wr(MIPI_REG_CONFIG, 0u);
     mipi_clr(MIPI_REG_PLLCTRL, 0x0080'0000u);
     mipi_wr(MIPI_REG_SWRST, 1u);
-    (void)mipi_wait(MIPI_REG_STATUS, 0x0010'0000u, 0x0010'0000u);
+    mipi_wait(MIPI_REG_STATUS, 0x0010'0000u, 0x0010'0000u);
 }
 
 bool mipi_dsim_send_short(uint8_t type, uint8_t d0, uint8_t d1)
@@ -119,7 +119,7 @@ bool mipi_dsim_read_long(uint8_t type, uint8_t d0, uint8_t d1, uint8_t *buf, uin
     uint32_t maxlen = *in_out_len;
 
     for (uint32_t i = 0u; i < 64u && (mipi_rd(MIPI_REG_FIFO_44) & 0x0100'0000u) == 0u; i++)
-        (void)mipi_rd(MIPI_REG_RXFIFO);
+        mipi_rd(MIPI_REG_RXFIFO);
 
     mipi_wr(MIPI_REG_INTSRC, 0xffff'ffffu);
     if (!mipi_dsim_send_short(type, d0, d1))
