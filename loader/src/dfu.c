@@ -998,7 +998,7 @@ static bool rec_load_stage_buf(uint32_t argc,
         return false;
     }
 
-    memcpy((void *)(uintptr_t)dst_buf, (const void *)(uintptr_t)addr, len);
+    memmove((void *)(uintptr_t)dst_buf, (const void *)(uintptr_t)addr, len);
     *out_len = len;
     return true;
 }
@@ -1092,7 +1092,7 @@ static bool rec_cmd_memboot(uint32_t argc, char *const argv[], bool serial_out)
                 rec_out_err(serial_out, (err != nullptr) ? err : "memboot: bad devicetree");
                 return false;
             }
-            memcpy((void *)(uintptr_t)g_ctx.dt_buf, (const void *)(uintptr_t)sub_addr, sub_len);
+            memmove((void *)(uintptr_t)g_ctx.dt_buf, (const void *)(uintptr_t)sub_addr, sub_len);
             dt_tree_t dt;
             if (!dt_init(&dt, (void *)(uintptr_t)g_ctx.dt_buf, sub_len, g_ctx.dt_cap)) {
                 rec_out_err(serial_out, "memboot: invalid devicetree");
@@ -1104,7 +1104,7 @@ static bool rec_cmd_memboot(uint32_t argc, char *const argv[], bool serial_out)
                 rec_out_err(serial_out, (err != nullptr) ? err : "memboot: bad ramdisk");
                 return false;
             }
-            memcpy((void *)(uintptr_t)g_ctx.rd_buf, (const void *)(uintptr_t)sub_addr, sub_len);
+            memmove((void *)(uintptr_t)g_ctx.rd_buf, (const void *)(uintptr_t)sub_addr, sub_len);
             g_ctx.rd_size = sub_len;
         } else if (itype == 'krnl' || itype == 'rkrn') {
             k_addr = sub_addr;
