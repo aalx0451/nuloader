@@ -43,6 +43,8 @@ A short Power press boots the selected entry; holding Power opens the boot-args 
 Built-in entries provide USB kDFU, USB Recovery, and a watchdog reboot.
 Inside DFU or Recovery, a short Power press returns to the menu; holding Power reboots.
 
+Inside of a selection menu, USB CDC-ACM shell can be used.
+
 Note: nuloader is not iBoot and does not use any Apple code or binary blobs for booting, so the iBoot version will appear as 'nuloader'.
 
 ## Building

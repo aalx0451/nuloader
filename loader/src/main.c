@@ -15,6 +15,7 @@
         dfu_boot();
 }
 #else
+# include <acm.h>
 # include <boot.h>
 # include <config.h>
 # include <io.h>
@@ -39,6 +40,7 @@ static void boot_early_init()
     mmu_init();
     io_init_with_work(boot_early_init);
     io_set_backlight(true, IO_BL_LEVEL_MAX);
+    acm_start();
 
     btn_wait_release(BTN_POWER);
 
@@ -47,7 +49,9 @@ static void boot_early_init()
     for (;;) {
         selected = menu_run(&g_cfg, g_entries, g_entry_count, selected, allow_autoboot);
         allow_autoboot = false;
+        acm_stop();
         boot_execute(&g_entries[selected]);
+        acm_start();
     }
 }
 #endif

@@ -81,6 +81,12 @@ constexpr uint8_t DT_OTHER_SPD = 7u;
 constexpr uint32_t EP0_OUT_NONE = 0u;
 constexpr uint32_t EP0_OUT_DFU = 1u;
 constexpr uint32_t EP0_OUT_VENDOR = 2u;
+constexpr uint32_t EP0_OUT_CDC_LINE = 3u;
+
+constexpr uint8_t CDC_REQ_SET_LINE_CODING = 0x20u;
+constexpr uint8_t CDC_REQ_GET_LINE_CODING = 0x21u;
+constexpr uint8_t CDC_REQ_SET_CONTROL_LINE_STATE = 0x22u;
+constexpr uint8_t CDC_REQ_SEND_BREAK = 0x23u;
 
 typedef struct {
     usb_callbacks_t cb;
@@ -126,10 +132,13 @@ typedef struct {
     bool bulk_rx_active;
     bool serial_active;
     bool ep1_tx_busy;
-    uint8_t pad[2];
+    bool ep1_tx_need_zlp;
+    bool cdc_dtr;
+    uint8_t cdc_line_coding[7];
+    uint8_t pad[1];
 } usb_state_t;
 
-static_assert(sizeof(usb_state_t) == 192u, "usb_state_t padding check");
+static_assert(sizeof(usb_state_t) == 200u, "usb_state_t padding check");
 
 typedef struct {
     uint8_t ep0_rx[EP0_MPS];
@@ -369,8 +378,18 @@ static void otg_arm_serial_out_ep2()
 
 static void otg_kick_ep1_tx()
 {
-    if (!g_usb.serial_active || g_usb.ep1_tx_busy || g_usb.ser_tx_head == g_usb.ser_tx_tail)
+    if (!g_usb.serial_active || g_usb.ep1_tx_busy)
         return;
+    if (g_usb.ser_tx_head == g_usb.ser_tx_tail) {
+        if (!g_usb.ep1_tx_need_zlp)
+            return;
+        g_usb.ep1_tx_need_zlp = false;
+        g_usb.ep1_tx_busy = true;
+        otg_wr(USBOTG_REG_DIEPDMA(1u), (uint32_t)(uintptr_t)g_usb.ep1_tx_buf);
+        otg_wr(USBOTG_REG_DIEPTSIZ(1u), (1u << 29) | (1u << 19) | 0u);
+        otg_set(USBOTG_REG_DIEPCTL(1u), DWC_DEPCTL_EPENA | DWC_DEPCTL_CNAK);
+        return;
+    }
     uint32_t mps = bulk_mps(), n = 0u;
     while (n < mps && g_usb.ser_tx_tail != g_usb.ser_tx_head) {
         g_usb.ep1_tx_buf[n++] = g_ser_tx_ring[g_usb.ser_tx_tail];
@@ -378,6 +397,8 @@ static void otg_kick_ep1_tx()
     }
     if (n == 0u)
         return;
+    g_usb.ep1_tx_need_zlp =
+        (g_usb.mode == USB_MODE_ACM) && (n == mps) && (g_usb.ser_tx_tail == g_usb.ser_tx_head);
     g_usb.ep1_tx_busy = true;
     mmu_dcache_clean_invalidate_range(g_usb.ep1_tx_buf, (n + 63u) & ~63u);
     otg_wr(USBOTG_REG_DIEPDMA(1u), (uint32_t)(uintptr_t)g_usb.ep1_tx_buf);
@@ -394,6 +415,15 @@ static void otg_activate_bulk_in(uint32_t ep, uint32_t fifo, uint32_t fifo_addr)
     otg_set(USBOTG_REG_DAINTMSK, 1u << ep);
 }
 
+static void otg_activate_intr_in(uint32_t ep, uint32_t fifo, uint32_t fifo_addr, uint32_t mps)
+{
+    otg_wr(USBOTG_REG_DPTXFSIZ(fifo), (16u << 16) | fifo_addr);
+    otg_wr(USBOTG_REG_DIEPCTL(ep),
+           DWC_DEPCTL_SETD0PID | DWC_DEPCTL_SNAK | (fifo << 22) | (3u << 18) | DWC_DEPCTL_USBACTEP |
+               mps);
+    otg_set(USBOTG_REG_DAINTMSK, 1u << ep);
+}
+
 static void otg_activate_bulk_out(uint32_t ep)
 {
     otg_wr(USBOTG_REG_DOEPCTL(ep),
@@ -404,9 +434,11 @@ static void otg_activate_bulk_out(uint32_t ep)
 static void otg_deactivate_recovery_eps()
 {
     g_usb.bulk_rx_active = g_usb.serial_active = g_usb.ep1_tx_busy = false;
+    g_usb.ep1_tx_need_zlp = g_usb.cdc_dtr = false;
     g_usb.serial_alt = 0u;
     otg_disable_out_ep(4u);
     otg_disable_in_ep(5u, 2u);
+    otg_disable_in_ep(3u, 3u);
     otg_disable_out_ep(2u);
     otg_disable_in_ep(1u, 1u);
 }
@@ -431,6 +463,7 @@ static void otg_clear_ep_state()
 static void otg_start_controller()
 {
     g_usb.bulk_rx_active = g_usb.serial_active = g_usb.ep1_tx_busy = false;
+    g_usb.ep1_tx_need_zlp = g_usb.cdc_dtr = false;
     g_usb.serial_alt = 0u;
 
     uint32_t cfg3 = otg_rd(USBOTG_REG_GHWCFG3);
@@ -512,9 +545,18 @@ static bool handle_get_descriptor(uint16_t w_value, uint16_t w_len)
         0x51u, 0u,    9u,    4u,    1u,    1u, 2u, 0xffu, 0xffu, 0x51u, 6u,    7u,    5u,
         0x81u, 0x02u, 0x00u, 0x02u, 0u,    7u, 5u, 0x02u, 0x02u, 0x00u, 0x02u, 0u,
     };
+    static constexpr uint8_t ACM_CFG_TMPL[67] = {
+        9u,    2u,    67u,   0u,    2u,    1u,    0u,    0x80u, 250u,  9u,    4u,    0u,
+        0u,    1u,    0x02u, 0x02u, 0x01u, 0u,    5u,    0x24u, 0x00u, 0x10u, 0x01u, 5u,
+        0x24u, 0x01u, 0x00u, 0x01u, 4u,    0x24u, 0x02u, 0x02u, 5u,    0x24u, 0x06u, 0x00u,
+        0x01u, 7u,    5u,    0x83u, 0x03u, 0x10u, 0x00u, 0x08u, 9u,    4u,    1u,    0u,
+        2u,    0x0au, 0x00u, 0x00u, 6u,    7u,    5u,    0x81u, 0x02u, 0x00u, 0x02u, 0x00u,
+        7u,    5u,    0x02u, 0x02u, 0x00u, 0x02u, 0x00u,
+    };
 
     uint8_t dtype = (uint8_t)(w_value >> 8), didx = (uint8_t)(w_value & 0xffu);
     bool is_rec = (g_usb.mode == USB_MODE_RECOVERY);
+    bool is_acm = (g_usb.mode == USB_MODE_ACM);
 
     switch (dtype) {
     case DT_DEVICE: {
@@ -523,14 +565,14 @@ static bool handle_get_descriptor(uint16_t w_value, uint16_t w_len)
             1u,
             0x00u,
             0x02u,
-            0u,
+            is_acm ? 0x02u : 0u,
             0u,
             0u,
             64u,
-            0xacu,
-            0x05u,
-            is_rec ? 0x81u : 0x27u,
-            0x12u,
+            is_acm ? 0x09u : 0xacu,
+            is_acm ? 0x12u : 0x05u,
+            is_acm ? 0x01u : (is_rec ? 0x81u : 0x27u),
+            is_acm ? 0x00u : 0x12u,
             0u,
             0u,
             2u,
@@ -542,13 +584,38 @@ static bool handle_get_descriptor(uint16_t w_value, uint16_t w_len)
         return true;
     }
     case DT_DEV_QUAL: {
-        static constexpr uint8_t QUAL[10] = {10u, 6u, 0x00u, 0x02u, 0u, 0u, 0u, 64u, 1u, 0u};
-        otg_ep0_send(QUAL, (uint32_t)sizeof(QUAL), w_len);
+        uint8_t qual[10] = {
+            10u,
+            6u,
+            0x00u,
+            0x02u,
+            is_acm ? 0x02u : 0u,
+            0u,
+            0u,
+            64u,
+            1u,
+            0u,
+        };
+        otg_ep0_send(qual, (uint32_t)sizeof(qual), w_len);
         return true;
     }
     case DT_CONFIG:
     case DT_OTHER_SPD:
-        if (!is_rec) {
+        if (is_acm) {
+            uint8_t c[67];
+            memcpy(c, ACM_CFG_TMPL, sizeof(c));
+            c[1] = dtype;
+            bool use_fs = (dtype == DT_CONFIG) ? (g_usb.speed == USB_SPEED_FULL)
+                                               : (g_usb.speed != USB_SPEED_FULL);
+            if (use_fs) {
+                c[43] = 16u;
+                c[57] = 64u;
+                c[58] = 0u;
+                c[64] = 64u;
+                c[65] = 0u;
+            }
+            otg_ep0_send(c, (uint32_t)sizeof(c), w_len);
+        } else if (!is_rec) {
             uint8_t c[25];
             memcpy(c, DFU_CFG, sizeof(c));
             c[1] = dtype;
@@ -577,16 +644,30 @@ static bool handle_get_descriptor(uint16_t w_value, uint16_t w_len)
             return true;
         }
         const char *s = nullptr;
-        if (didx == 1u)
-            s = g_usb.nonce_str;
-        else if (didx == 2u)
-            s = "Apple Inc.";
-        else if (didx == 3u || didx == 5u)
-            s = is_rec ? "Apple Mobile Device (Recovery Mode)" : "Apple Mobile Device (DFU Mode)";
-        else if (didx == 4u)
-            s = g_usb.serial_str;
-        else if (didx == 6u && is_rec)
-            s = "Apple USB Serial Interface";
+        if (is_acm) {
+            if (didx == 1u)
+                s = g_usb.nonce_str;
+            else if (didx == 2u)
+                s = "nuloader";
+            else if (didx == 3u)
+                s = "nuloader ACM Shell";
+            else if (didx == 4u)
+                s = g_usb.serial_str;
+            else if (didx == 6u)
+                s = "ACM Serial Data";
+        } else {
+            if (didx == 1u)
+                s = g_usb.nonce_str;
+            else if (didx == 2u)
+                s = "Apple Inc.";
+            else if (didx == 3u || didx == 5u)
+                s = is_rec ? "Apple Mobile Device (Recovery Mode)"
+                           : "Apple Mobile Device (DFU Mode)";
+            else if (didx == 4u)
+                s = g_usb.serial_str;
+            else if (didx == 6u && is_rec)
+                s = "Apple USB Serial Interface";
+        }
         if (s == nullptr)
             return false;
         send_string_desc(s, w_len);
@@ -669,7 +750,33 @@ static void handle_standard_setup(uint8_t bm_req,
             bool was_cfg = g_usb.configured;
             g_usb.active_cfg = new_cfg;
             g_usb.configured = (new_cfg != 0u);
-            if (g_usb.mode == USB_MODE_RECOVERY) {
+            if (g_usb.mode == USB_MODE_ACM) {
+                if (g_usb.configured && !was_cfg) {
+                    otg_disable_in_ep(3u, 3u);
+                    otg_disable_out_ep(2u);
+                    otg_disable_in_ep(1u, 1u);
+                    otg_activate_bulk_in(1u, 1u, 539u);
+                    otg_activate_bulk_out(2u);
+                    otg_activate_intr_in(3u, 3u, 795u, 16u);
+                    g_usb.serial_active = true;
+                    g_usb.ep1_tx_busy = false;
+                    g_usb.ep1_tx_need_zlp = false;
+                    g_usb.cdc_dtr = false;
+                    g_usb.ser_tx_head = g_usb.ser_tx_tail = 0u;
+                    otg_arm_serial_out_ep2();
+                    u_log("usb: acm configured");
+                } else if (g_usb.configured && was_cfg) {
+                    if (!g_usb.ep1_tx_busy)
+                        otg_set(USBOTG_REG_DIEPCTL(1u), DWC_DEPCTL_SETD0PID);
+                    otg_set(USBOTG_REG_DOEPCTL(2u), DWC_DEPCTL_SETD0PID);
+                    otg_set(USBOTG_REG_DIEPCTL(3u), DWC_DEPCTL_SETD0PID);
+                } else if (!g_usb.configured && was_cfg) {
+                    if (g_usb.cdc_dtr && g_usb.cb.on_serial_state != nullptr)
+                        g_usb.cb.on_serial_state(false, g_usb.ctx);
+                    otg_deactivate_recovery_eps();
+                    u_log("usb: unconfigured");
+                }
+            } else if (g_usb.mode == USB_MODE_RECOVERY) {
                 if (g_usb.configured && !was_cfg) {
                     otg_activate_bulk_out(4u);
                     otg_activate_bulk_in(5u, 2u, 795u);
@@ -691,7 +798,8 @@ static void handle_standard_setup(uint8_t bm_req,
         }
 
         case REQ_SET_INTERFACE:
-            if (w_idx == 0u && w_val == 0u) {
+            if ((w_idx == 0u && w_val == 0u) ||
+                (g_usb.mode == USB_MODE_ACM && w_idx == 1u && w_val == 0u)) {
                 otg_ep0_send_zlp();
                 g_usb.ep0_out_data_phase = false;
                 return;
@@ -872,6 +980,39 @@ static void handle_vendor_setup(uint8_t bm_req,
     otg_ep0_stall();
 }
 
+static void handle_cdc_setup(uint8_t bm_req, uint8_t b_req, uint16_t w_val, uint16_t w_len)
+{
+    bool d2h = (bm_req & 0x80u) != 0u;
+    if (!d2h && b_req == CDC_REQ_SET_LINE_CODING && w_len == 7u) {
+        g_usb.ep0_out_kind = EP0_OUT_CDC_LINE;
+        g_usb.ep0_out_expected = 7u;
+        g_usb.ep0_out_got = 0u;
+        g_usb.ep0_out_data_phase = true;
+        return;
+    }
+    if (d2h && b_req == CDC_REQ_GET_LINE_CODING && w_len > 0u) {
+        otg_ep0_send(g_usb.cdc_line_coding, 7u, w_len);
+        g_usb.ep0_out_data_phase = true;
+        return;
+    }
+    if (!d2h && b_req == CDC_REQ_SET_CONTROL_LINE_STATE && w_len == 0u) {
+        bool dtr = (w_val & 1u) != 0u;
+        bool changed = (dtr != g_usb.cdc_dtr);
+        g_usb.cdc_dtr = dtr;
+        otg_ep0_send_zlp();
+        g_usb.ep0_out_data_phase = false;
+        if (changed && g_usb.cb.on_serial_state != nullptr)
+            g_usb.cb.on_serial_state(dtr, g_usb.ctx);
+        return;
+    }
+    if (!d2h && b_req == CDC_REQ_SEND_BREAK) {
+        otg_ep0_send_zlp();
+        g_usb.ep0_out_data_phase = false;
+        return;
+    }
+    otg_ep0_stall();
+}
+
 static void otg_handle_setup(const uint8_t pkt[8])
 {
     uint8_t bm_req = pkt[0], b_req = pkt[1], rtype = bm_req & 0x60u;
@@ -881,6 +1022,8 @@ static void otg_handle_setup(const uint8_t pkt[8])
         handle_standard_setup(bm_req, b_req, w_val, w_idx, w_len);
     else if (rtype == 0x20u && g_usb.mode == USB_MODE_DFU && (bm_req & 0x1fu) == 1u && w_idx == 0u)
         handle_dfu_setup(bm_req, b_req, w_len);
+    else if (rtype == 0x20u && g_usb.mode == USB_MODE_ACM && (bm_req & 0x1fu) == 1u && w_idx == 0u)
+        handle_cdc_setup(bm_req, b_req, w_val, w_len);
     else if (rtype == 0x40u && g_usb.mode == USB_MODE_RECOVERY)
         handle_vendor_setup(bm_req, b_req, w_val, w_idx, w_len);
     else
@@ -937,6 +1080,13 @@ static void otg_handle_ep0_data(uint32_t rcvd)
             } else {
                 otg_ep0_stall();
             }
+        }
+    } else if (kind == EP0_OUT_CDC_LINE) {
+        if (got == 7u) {
+            memcpy(g_usb.cdc_line_coding, g_ep0_out_accum, 7u);
+            otg_ep0_send_zlp();
+        } else {
+            otg_ep0_stall();
         }
     }
 }
@@ -1076,6 +1226,16 @@ void usb_init(usb_mode_t mode,
     g_usb.ep0_tx_buf = dma->ep0_tx;
     g_usb.ep1_tx_buf = dma->ep1_tx;
     g_usb.ep2_rx_buf = dma->ep2_rx;
+    static constexpr uint8_t DEFAULT_LINE_CODING[7] = {
+        0x00u,
+        0xc2u,
+        0x01u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x08u,
+    };
+    memcpy(g_usb.cdc_line_coding, DEFAULT_LINE_CODING, sizeof(DEFAULT_LINE_CODING));
     g_usb.active = true;
 
     usb_phy_up();
@@ -1135,6 +1295,7 @@ void usb_quiesce()
     if (!g_usb.active)
         return;
     g_usb.active = g_usb.serial_active = g_usb.bulk_rx_active = false;
+    g_usb.ep1_tx_need_zlp = g_usb.cdc_dtr = false;
 
     otg_set(USBOTG_REG_DCTL, DWC_DCTL_SFTDISCON);
     usb_phy_pullup(false);
@@ -1163,7 +1324,16 @@ void usb_serial_write(const void *data, uint32_t len)
     otg_kick_ep1_tx();
 }
 
+uint32_t usb_serial_tx_free()
+{
+    if (!g_usb.active || !g_usb.serial_active)
+        return 0u;
+    uint32_t used = (g_usb.ser_tx_head + SER_TX_RING_CAP - g_usb.ser_tx_tail) % SER_TX_RING_CAP;
+    return (SER_TX_RING_CAP - 1u) - used;
+}
+
 bool usb_serial_active() { return g_usb.serial_active; }
+bool usb_serial_dtr() { return g_usb.cdc_dtr; }
 bool usb_cable_connected() { return g_usb.cable_connected; }
 bool usb_is_configured() { return g_usb.configured; }
 usb_speed_t usb_get_speed() { return g_usb.speed; }

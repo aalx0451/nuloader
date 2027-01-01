@@ -5,6 +5,7 @@
 typedef enum : uint32_t {
     USB_MODE_DFU = 0u,
     USB_MODE_RECOVERY = 1u,
+    USB_MODE_ACM = 2u,
 } usb_mode_t;
 
 typedef enum : uint32_t {
@@ -48,7 +49,9 @@ void usb_init(usb_mode_t mode,
 void usb_poll();
 void usb_quiesce();
 void usb_serial_write(const void *data, uint32_t len);
+uint32_t usb_serial_tx_free();
 bool usb_serial_active();
+bool usb_serial_dtr();
 bool usb_cable_connected();
 bool usb_is_configured();
 usb_speed_t usb_get_speed();

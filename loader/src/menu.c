@@ -1,3 +1,4 @@
+#include <acm.h>
 #include <glyph.h>
 #include <hw_regs.h>
 #include <io.h>
@@ -216,31 +217,50 @@ static void menu_edit_bootargs(boot_entry_t *entry)
     btn_wait_release(BTN_POWER);
 
     for (;;) {
-        if (full_redraw) {
-            full_redraw = text_redraw = false;
-            io_set_color(MENU_SCREEN_FG, MENU_SCREEN_BG);
-            io_clear();
-            menu_print_centered(3u, "Edit bootargs:", MENU_SCREEN_FG, MENU_SCREEN_BG);
-            menu_print_centered(4u, entry->title, MENU_SCREEN_FG, MENU_SCREEN_BG);
-            menu_draw_bootargs_box(entry->bootargs);
-            for (uint32_t i = 0u; i < token_cnt; i++)
-                menu_draw_token(tok_text[i], tok_row[i], tok_col[i], i == cur);
-            prev_cur = cur;
-            menu_print_centered(
-                footer_row, "Vol+/Vol-: move   Power: select", MENU_SCREEN_FG, MENU_SCREEN_BG);
-        } else {
-            if (prev_cur != cur) {
-                menu_draw_token(tok_text[prev_cur], tok_row[prev_cur], tok_col[prev_cur], false);
-                menu_draw_token(tok_text[cur], tok_row[cur], tok_col[cur], true);
-                prev_cur = cur;
-            }
-            if (text_redraw) {
-                text_redraw = false;
+        acm_poll();
+        if (acm_take_menu_redraw()) {
+            full_redraw = true;
+            up_ms = dn_ms = 0u;
+        }
+        bool owned = acm_screen_owned();
+        if (!owned) {
+            if (full_redraw) {
+                full_redraw = text_redraw = false;
+                io_set_color(MENU_SCREEN_FG, MENU_SCREEN_BG);
+                io_clear();
+                menu_print_centered(3u, "Edit bootargs:", MENU_SCREEN_FG, MENU_SCREEN_BG);
+                menu_print_centered(4u, entry->title, MENU_SCREEN_FG, MENU_SCREEN_BG);
                 menu_draw_bootargs_box(entry->bootargs);
+                for (uint32_t i = 0u; i < token_cnt; i++)
+                    menu_draw_token(tok_text[i], tok_row[i], tok_col[i], i == cur);
+                prev_cur = cur;
+                menu_print_centered(
+                    footer_row, "Vol+/Vol-: move   Power: select", MENU_SCREEN_FG, MENU_SCREEN_BG);
+            } else {
+                if (prev_cur != cur) {
+                    menu_draw_token(
+                        tok_text[prev_cur], tok_row[prev_cur], tok_col[prev_cur], false);
+                    menu_draw_token(tok_text[cur], tok_row[cur], tok_col[cur], true);
+                    prev_cur = cur;
+                }
+                if (text_redraw) {
+                    text_redraw = false;
+                    menu_draw_bootargs_box(entry->bootargs);
+                }
             }
         }
 
         io_delay_us(POLL_US);
+
+        if (owned) {
+            if (btn_pressed(BTN_POWER)) {
+                btn_wait_release(BTN_POWER);
+                acm_close_screen();
+                full_redraw = true;
+                up_ms = dn_ms = 0u;
+            }
+            continue;
+        }
 
         if (key_step(btn_pressed(BTN_VOL_UP), &up_ms))
             cur = (cur == 0u) ? (token_cnt - 1u) : (cur - 1u);
@@ -301,7 +321,22 @@ uint32_t menu_run(const loader_cfg_t *cfg,
     bool prev_up = btn_pressed(BTN_VOL_UP), prev_dn = btn_pressed(BTN_VOL_DOWN);
 
     for (;;) {
-        if (full_redraw) {
+        acm_poll();
+        if (acm_take_cancel_autoboot() && autoboot) {
+            autoboot = false;
+            if (!acm_screen_owned())
+                menu_draw_status(status_row, false, 0u, &entries[selected]);
+        }
+        if (acm_take_menu_redraw()) {
+            autoboot = false;
+            full_redraw = true;
+            skip_first_clear = false;
+            prev_up = btn_pressed(BTN_VOL_UP);
+            prev_dn = btn_pressed(BTN_VOL_DOWN);
+        }
+
+        bool owned = acm_screen_owned();
+        if (!owned && full_redraw) {
             full_redraw = false;
             io_set_color(MENU_SCREEN_FG, MENU_SCREEN_BG);
             if (skip_first_clear)
@@ -315,7 +350,7 @@ uint32_t menu_run(const loader_cfg_t *cfg,
             menu_draw_hint(hint_row, cfg->editor, &entries[selected]);
         }
 
-        if (autoboot) {
+        if (autoboot && !owned) {
             uint64_t now = io_uptime_ms();
             if (now >= deadline_ms)
                 return selected;
@@ -327,6 +362,19 @@ uint32_t menu_run(const loader_cfg_t *cfg,
         }
 
         io_delay_us(POLL_US);
+
+        if (owned) {
+            if (btn_pressed(BTN_POWER)) {
+                btn_wait_release(BTN_POWER);
+                acm_close_screen();
+                autoboot = false;
+                full_redraw = true;
+                skip_first_clear = false;
+                prev_up = btn_pressed(BTN_VOL_UP);
+                prev_dn = btn_pressed(BTN_VOL_DOWN);
+            }
+            continue;
+        }
 
         bool up = btn_pressed(BTN_VOL_UP), dn = btn_pressed(BTN_VOL_DOWN);
         if ((up && !prev_up) || (dn && !prev_dn)) {
@@ -350,6 +398,7 @@ uint32_t menu_run(const loader_cfg_t *cfg,
             if (cfg->editor && menu_entry_editable(&entries[selected])) {
                 uint32_t held_ms = 0u;
                 while (btn_pressed(BTN_POWER) && held_ms < POWER_EDIT_MS) {
+                    acm_poll();
                     io_delay_us(POLL_US);
                     held_ms++;
                 }
