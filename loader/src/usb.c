@@ -737,6 +737,8 @@ static void handle_standard_setup(uint8_t bm_req,
             uint8_t st[2] = {};
             if (recip == 2u) {
                 uint32_t ep = w_idx & 0x0fu;
+                if (ep > 5u)
+                    break;
                 uint32_t reg = (w_idx & 0x80u) ? USBOTG_REG_DIEPCTL(ep) : USBOTG_REG_DOEPCTL(ep);
                 st[0] = (otg_rd(reg) & DWC_DEPCTL_STALL) ? 1u : 0u;
             }
@@ -855,6 +857,8 @@ static void handle_standard_setup(uint8_t bm_req,
         case REQ_CLEAR_FEATURE:
             if (recip == 2u && w_val == 0u) {
                 uint32_t ep = w_idx & 0x0fu;
+                if (ep > 5u)
+                    break;
                 uint32_t reg = (w_idx & 0x80u) ? USBOTG_REG_DIEPCTL(ep) : USBOTG_REG_DOEPCTL(ep);
                 otg_wr(reg, (otg_rd(reg) | DWC_DEPCTL_SETD0PID) & ~DWC_DEPCTL_STALL);
                 otg_ep0_send_zlp();
