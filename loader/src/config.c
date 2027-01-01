@@ -4,7 +4,7 @@
 #include <stdcountof.h>
 #include <string.h>
 
-[[gnu::section(".noinit")]] static char g_cfg_buf[4096];
+[[gnu::section(".noinit")]] static char g_cfg_buf[16384];
 
 static inline bool cfg_is_space(char c) { return c == ' ' || c == '\t'; }
 
@@ -131,6 +131,18 @@ static bool cfg_next_kv(char **cursor, char **out_key, char **out_val)
             *line++ = '\0';
         while (cfg_is_space(*line))
             line++;
+
+        char quote = '\0';
+        for (char *s = line; *s != '\0'; s++) {
+            if (quote == '\0' && (*s == '"' || *s == '\'')) {
+                quote = *s;
+            } else if (quote != '\0' && *s == quote) {
+                quote = '\0';
+            } else if (quote == '\0' && *s == '#' && s > line && cfg_is_space(s[-1])) {
+                *s = '\0';
+                break;
+            }
+        }
 
         size_t len = strlen(line);
         while (len > 0u && cfg_is_space(line[len - 1u]))
