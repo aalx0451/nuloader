@@ -379,6 +379,8 @@ static uint32_t f_num(uint32_t pos,
             w = w * 10u + (uint32_t)(*p - '0');
         for (; *p == 'l'; p++)
             lm++;
+        if (*p == '\0')
+            break;
         char sp = *p++;
         if (sp == '%')
             pos = f_ch(pos, '%');
