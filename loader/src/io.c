@@ -104,9 +104,11 @@ void io_set_backlight(bool on, uint16_t level)
 {
     if (level > PMU_BL_LEVEL_MAX)
         level = PMU_BL_LEVEL_MAX;
-    g_bl_on = on;
-    g_bl_level = on ? level : 0u;
-    pmu_backlight_set(on, g_bl_level);
+    uint16_t target_level = on ? level : 0u;
+    if (pmu_backlight_set(on, target_level)) {
+        g_bl_on = on;
+        g_bl_level = target_level;
+    }
 }
 
 bool io_backlight_on() { return g_bl_on; }
