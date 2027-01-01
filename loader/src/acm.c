@@ -164,6 +164,13 @@ static bool dram_writable(uint32_t addr, uint32_t len)
            !exec_ranges_overlap(addr, len, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE);
 }
 
+static bool mmio_range_ok(uint32_t addr, uint32_t len)
+{
+    constexpr uint32_t MMIO_BASE = 0x3000'0000u;
+    constexpr uint32_t MMIO_END = 0x4000'0000u;
+    return len != 0u && addr >= MMIO_BASE && ((uint64_t)addr + len) <= MMIO_END;
+}
+
 static uint64_t get_ecid(uint32_t *out_lo, uint32_t *out_hi, uint32_t *out_rev)
 {
     uint32_t lo = mmio_read32(CHIPID_BASE + CHIPID_ECIDLO);
@@ -621,6 +628,10 @@ static void cmd_md(uint32_t argc, char *const argv[])
     if (len > ACM_MAX_DUMP)
         len = ACM_MAX_DUMP;
     if (!exec_in_dram(addr, len)) {
+        if (!mmio_range_ok(addr, len)) {
+            acm_err("address outside DRAM/MMIO");
+            return;
+        }
         uint64_t w = (uint64_t)(addr & ~3u);
         uint64_t end = ((uint64_t)addr + len + 3ull) & ~3ull;
         if (end > 0x1'0000'0000ull)
@@ -669,6 +680,10 @@ static void cmd_mrw(uint32_t w, bool write, uint32_t argc, char *const argv[])
     } else {
         if ((addr & 3u) != 0u) {
             acm_err("4-byte alignment required");
+            return;
+        }
+        if (!exec_in_dram(addr, 4u) && !mmio_range_ok(addr, 4u)) {
+            acm_err("address outside DRAM/MMIO");
             return;
         }
         if (write)
