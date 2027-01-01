@@ -1446,7 +1446,7 @@ static bool lwvm_open()
 
     uint64_t tmp = (media_size - 1ull) >> 10;
     g_lwvm_chunk_bits = tmp ? (64u - (uint32_t)__builtin_clzll(tmp)) : 0u;
-    if (g_lwvm_chunk_bits > 32u)
+    if (g_lwvm_chunk_bits < 13u || g_lwvm_chunk_bits > 32u)
         return false;
 
     uint32_t target_part = 0xffff'ffffu;
