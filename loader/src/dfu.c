@@ -489,7 +489,7 @@ static bool has_checkm8_sig(const uint8_t *buf, uint32_t len)
 
     return mem_contains(buf, len, SIG_TAG, (uint32_t)sizeof(SIG_TAG)) ||
            mem_contains(buf, len, SIG_CMDS, (uint32_t)sizeof(SIG_CMDS)) ||
-           mem_contains(buf, len, SIG_PROLOG, (uint32_t)sizeof(SIG_PROLOG));
+           (g_cm8.spray_hits >= 4u && mem_contains(buf, len, SIG_PROLOG, (uint32_t)sizeof(SIG_PROLOG)));
 }
 
 static bool is_checkm8_payload(const uint8_t *buf, uint32_t len)
