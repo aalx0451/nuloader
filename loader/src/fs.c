@@ -2463,7 +2463,10 @@ static bool fpart_read_special_block(uint32_t blk,
         uint32_t copied = first_take, cur_pg = pg + 1u;
 
         while (copied < to_copy && cur_pg < pages_per_blk) {
-            uint32_t np = blk * pages_per_blk + cur_pg++;
+            uint64_t next_np64 = (uint64_t)blk * pages_per_blk + cur_pg++;
+            if (next_np64 >= (1ull << 24))
+                return false;
+            uint32_t np = (uint32_t)next_np64;
             if (fmi_read_sectors_raw(0u, np, 8u, g_dma->scratch[0].b, g_dma->meta) != FMI_READ_OK)
                 return false;
             if (whitened)
