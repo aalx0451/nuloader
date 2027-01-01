@@ -2182,7 +2182,7 @@ static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *ou
         if (!hfs_lookup_entry(dir_stack[sp], g_path_work + seg_start, seg_len, &next))
             return false;
 
-        if (next.type == FS_TYPE_SYMLINK && (!is_last || follow_last)) {
+        if (next.type == FS_TYPE_SYMLINK && (!is_last || follow_last || had_slash)) {
             if (sym_depth >= HFS_SYMLINK_MAX_DEPTH || next.size == 0ull || next.size >= 256ull)
                 return false;
             uint32_t tlen = 0u;
@@ -2198,7 +2198,7 @@ static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *ou
             }
 
             uint32_t rem_len = strlen(g_path_work + pos);
-            uint32_t prefix = (rem_len > 0u) ? (tlen + 1u) : tlen;
+            uint32_t prefix = (rem_len > 0u || had_slash) ? (tlen + 1u) : tlen;
             if (prefix + rem_len + 1u > sizeof(g_path_work))
                 return false;
 
@@ -2208,6 +2208,9 @@ static bool hfs_resolve_path(const char *path, bool follow_last, hfs_entry_t *ou
                     g_path_work[prefix + idx] = g_path_work[pos + idx];
                 }
                 g_path_work[tlen] = '/';
+            } else if (had_slash) {
+                g_path_work[tlen] = '/';
+                g_path_work[tlen + 1u] = '\0';
             } else {
                 g_path_work[tlen] = '\0';
             }
