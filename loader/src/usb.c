@@ -444,6 +444,8 @@ static void otg_deactivate_recovery_eps()
     g_usb.bulk_rx_active = g_usb.serial_active = g_usb.ep1_tx_busy = false;
     g_usb.ep1_tx_need_zlp = g_usb.cdc_dtr = false;
     g_usb.serial_alt = 0u;
+    otg_clr(USBOTG_REG_DAINTMSK,
+            (1u << 1) | (1u << 3) | (1u << 5) | (1u << 18) | (1u << 20));
     otg_disable_out_ep(4u);
     otg_disable_in_ep(5u, 2u);
     otg_disable_in_ep(3u, 3u);
@@ -837,6 +839,7 @@ static void handle_standard_setup(uint8_t bm_req,
                     }
                 } else if (g_usb.serial_active) {
                     g_usb.serial_active = false;
+                    otg_clr(USBOTG_REG_DAINTMSK, (1u << 1) | (1u << 18));
                     otg_disable_out_ep(2u);
                     otg_disable_in_ep(1u, 1u);
                     u_log("usb: serial closed");
