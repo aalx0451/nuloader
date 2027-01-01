@@ -10,7 +10,7 @@
 
 #include <stdcountof.h>
 #ifndef NUDFU
-#include <stddefer.h>
+# include <stddefer.h>
 #endif
 #include <string.h>
 

@@ -210,7 +210,10 @@ static bool boot_range_ok(uint32_t addr, uint32_t size)
            !exec_ranges_overlap(addr, size, self_start, self_size);
 }
 
-static bool boot_read_open_file(fs_file_t *f, uint32_t dst_addr, uint32_t size, const char **err_msg)
+static bool boot_read_open_file(fs_file_t *f,
+                                uint32_t dst_addr,
+                                uint32_t size,
+                                const char **err_msg)
 {
     uint8_t *out = (uint8_t *)(uintptr_t)dst_addr;
     for (uint32_t rem = size; rem > 0u;) {
@@ -369,12 +372,14 @@ static bool boot_xnu_finalize(const macho_image_t *img,
         if (rd_src != nullptr) {
             memmove((void *)(uintptr_t)rd_phys, rd_src, rd_size);
             if (rd_alloc_size > rd_size)
-                memset_explicit((uint8_t *)(uintptr_t)rd_phys + rd_size, 0, rd_alloc_size - rd_size);
+                memset_explicit(
+                    (uint8_t *)(uintptr_t)rd_phys + rd_size, 0, rd_alloc_size - rd_size);
         } else if (rd_file != nullptr) {
             if (print_info && rd_path != nullptr)
                 printf("Loading ramdisk %s -> 0x%08x (%u B)...\n", rd_path, rd_phys, rd_size);
             if (rd_alloc_size > rd_size)
-                memset_explicit((uint8_t *)(uintptr_t)rd_phys + rd_size, 0, rd_alloc_size - rd_size);
+                memset_explicit(
+                    (uint8_t *)(uintptr_t)rd_phys + rd_size, 0, rd_alloc_size - rd_size);
             if (!boot_read_open_file(rd_file, rd_phys, rd_size, err_msg)) {
                 if (*err_msg == nullptr)
                     *err_msg = "failed to load ramdisk";
@@ -512,7 +517,8 @@ bool boot_xnu_mem(const macho_image_t *img,
     }
     memmove((void *)(uintptr_t)dt_phys, dt_src, dt_raw_size);
     if (dt_alloc_size > dt_raw_size)
-        memset_explicit((uint8_t *)(uintptr_t)dt_phys + dt_raw_size, 0, dt_alloc_size - dt_raw_size);
+        memset_explicit(
+            (uint8_t *)(uintptr_t)dt_phys + dt_raw_size, 0, dt_alloc_size - dt_raw_size);
 
     return boot_xnu_finalize(img,
                              dt_phys,
@@ -563,7 +569,8 @@ static bool boot_xnu(const boot_entry_t *entry)
     }
     printf("Loading DeviceTree %s -> 0x%08x (%u B)...\n", dt_path, dt_phys, dt_raw_size);
     if (dt_alloc_size > dt_raw_size)
-        memset_explicit((uint8_t *)(uintptr_t)dt_phys + dt_raw_size, 0, dt_alloc_size - dt_raw_size);
+        memset_explicit(
+            (uint8_t *)(uintptr_t)dt_phys + dt_raw_size, 0, dt_alloc_size - dt_raw_size);
     if (!boot_read_open_file(&dt_file, dt_phys, dt_raw_size, &err_msg)) {
         boot_error((err_msg != nullptr) ? err_msg : "DeviceTree read failed");
         return false;
@@ -573,7 +580,8 @@ static bool boot_xnu(const boot_entry_t *entry)
     const char *rd_path = nullptr;
     fs_file_t rd_file = {};
     fs_file_t *rd_fp = nullptr;
-    defer {
+    defer
+    {
         if (rd_fp != nullptr)
             io_fs_close(rd_fp);
     }

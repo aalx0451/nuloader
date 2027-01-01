@@ -1447,7 +1447,8 @@ static bool lwvm_open()
         if (!memcmp(pe, HFS_UUID, 16u) && (pe[0x36] & 1u) == 0u) {
             uint64_t p_start = le64(pe + 0x20u);
             uint64_t p_end = le64(pe + 0x28u);
-            if (p_end < p_start || p_end >= media_size || (p_end - p_start) == 0xffff'ffff'ffff'ffffull)
+            if (p_end < p_start || p_end >= media_size ||
+                (p_end - p_start) == 0xffff'ffff'ffff'ffffull)
                 return false;
             g_lwvm_part_size = p_end - p_start + 1ull;
             target_part = i;
@@ -1801,7 +1802,9 @@ static const uint8_t *hfs_btree_rec(const hfs_btree_t *bt,
 }
 
 static uint32_t hfs_btree_find_leaf(hfs_btree_t *bt,
-                                    int (*cmp_key)(const uint8_t *kp, uint32_t klen, const void *ctx),
+                                    int (*cmp_key)(const uint8_t *kp,
+                                                   uint32_t klen,
+                                                   const void *ctx),
                                     const void *ctx)
 {
     if (bt->root_node == 0u || bt->node_size < 14u || bt->node_size > NAND_PAGE_BYTES)

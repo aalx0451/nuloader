@@ -35,10 +35,7 @@ typedef struct {
                           uint16_t w_len,
                           const char **override_str,
                           void *ctx);
-    void (*on_dfu_partial_abort)(const uint8_t *data,
-                                 uint32_t got,
-                                 uint32_t expected,
-                                 void *ctx);
+    void (*on_dfu_partial_abort)(const uint8_t *data, uint32_t got, uint32_t expected, void *ctx);
     void (*on_bus_reset)(void *ctx);
     void (*on_event)(const char *msg, void *ctx);
 } usb_callbacks_t;

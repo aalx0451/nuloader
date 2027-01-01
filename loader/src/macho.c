@@ -148,7 +148,8 @@ static bool macho_load_common(fs_file_t *f,
 
                 if (vmsize > 0u) {
                     if (!exec_in_dram(paddr, vmsize) ||
-                        exec_ranges_overlap(paddr, vmsize, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE) ||
+                        exec_ranges_overlap(
+                            paddr, vmsize, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE) ||
                         exec_ranges_overlap(paddr, vmsize, self_start, self_size) ||
                         (mem != nullptr &&
                          exec_ranges_overlap(paddr, vmsize, (uint32_t)(uintptr_t)mem, file_size))) {

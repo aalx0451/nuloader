@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef NUDFU
-#include <fs.h>
+# include <fs.h>
 #endif
 
 #include <stdarg.h>

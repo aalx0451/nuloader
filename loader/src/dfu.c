@@ -1,18 +1,18 @@
 #ifndef NUDFU
-#include <boot.h>
-#include <config.h>
-#include <devicetree.h>
+# include <boot.h>
+# include <config.h>
+# include <devicetree.h>
 #endif
 #include <dfu.h>
 #include <display.h>
 #include <exec.h>
 #ifndef NUDFU
-#include <fs.h>
+# include <fs.h>
 #endif
 #include <hw_regs.h>
 #include <io.h>
 #ifndef NUDFU
-#include <macho.h>
+# include <macho.h>
 #endif
 #include <mmio.h>
 #include <timer.h>
@@ -478,8 +478,10 @@ static bool is_legit_img_hdr(const uint8_t *buf, uint32_t len)
 static bool has_checkm8_sig(const uint8_t *buf, uint32_t len)
 {
     static constexpr uint8_t SIG_TAG[] = {'D', ':', '[', 'c', 'h', 'e', 'c', 'k', 'm', '8', ']'};
-    static constexpr uint8_t SIG_CMDS[] = {'c', 'e', 'x', 'e', 'e', 'n', 'o', 'd', 'c', 'm', 'e', 'm'};
-    static constexpr uint8_t SIG_PROLOG[] = {0x00u, 0x40u, 0xa0u, 0xe3u, 0xf0u, 0x40u, 0x2du, 0xe9u};
+    static constexpr uint8_t SIG_CMDS[] = {
+        'c', 'e', 'x', 'e', 'e', 'n', 'o', 'd', 'c', 'm', 'e', 'm'};
+    static constexpr uint8_t SIG_PROLOG[] = {
+        0x00u, 0x40u, 0xa0u, 0xe3u, 0xf0u, 0x40u, 0x2du, 0xe9u};
 
     return mem_contains(buf, len, SIG_TAG, (uint32_t)sizeof(SIG_TAG)) ||
            mem_contains(buf, len, SIG_CMDS, (uint32_t)sizeof(SIG_CMDS)) ||
@@ -678,7 +680,8 @@ static bool dfu_cb_string_req(uint8_t idx,
                               const char **override_str,
                               [[maybe_unused]] void *ctx)
 {
-    /* checkm8 A5 heap spray sends repeated DT_STRING requests with wIndex=0x040a, wLen=0x80/0x81/0xc0/0xc1 */
+    /* checkm8 A5 heap spray sends repeated DT_STRING requests with wIndex=0x040a,
+     * wLen=0x80/0x81/0xc0/0xc1 */
     if (lang_id == 0x040au &&
         (w_len == 0x0080u || w_len == 0x0081u || w_len == 0x00c0u || w_len == 0x00c1u)) {
         if (g_cm8.spray_hits < 0xffffu)

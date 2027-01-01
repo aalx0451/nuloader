@@ -1,7 +1,7 @@
 #ifdef NUDFU
-#include <dfu.h>
-#include <io.h>
-#include <mmu.h>
+# include <dfu.h>
+# include <io.h>
+# include <mmu.h>
 
 [[noreturn]] void nuloader_main();
 
@@ -15,11 +15,11 @@
         dfu_boot();
 }
 #else
-#include <boot.h>
-#include <config.h>
-#include <io.h>
-#include <menu.h>
-#include <mmu.h>
+# include <boot.h>
+# include <config.h>
+# include <io.h>
+# include <menu.h>
+# include <mmu.h>
 
 static loader_cfg_t g_cfg;
 [[gnu::section(".noinit")]] static boot_entry_t g_entries[MAX_BOOT_ENTRIES];
