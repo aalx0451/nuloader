@@ -388,6 +388,8 @@ void acon_putc_raw(char ch)
                 g_csi[g_csi_len++] = 0u;
             g_csi_in_num = false;
         } else if (c >= 0x40u && c <= 0x7eu) {
+            if (g_csi_len > 0u && !g_csi_in_num && g_csi_len < CSI_MAX_PARAMS)
+                g_csi[g_csi_len++] = 0u;
             acon_dispatch_csi(c);
             g_state = ACON_TEXT;
         } else if (c < 0x20u || c > 0x7eu) {
