@@ -1734,12 +1734,18 @@ static void acm_cb_rx(const uint8_t *data, uint32_t len, [[maybe_unused]] void *
 {
     uint32_t i = 0u;
     if (g_acm.raw_rx_active && g_acm.rx_head == g_acm.rx_tail) {
-        g_acm.ignore_next_lf = false;
-        uint32_t rem = g_acm.raw_rx_len - g_acm.raw_rx_got, take = (len < rem) ? len : rem;
+        if (g_acm.ignore_next_lf && len > 0u) {
+            g_acm.ignore_next_lf = false;
+            if (data[0] == '\n')
+                i = 1u;
+        }
+        uint32_t avail = len - i;
+        uint32_t rem = g_acm.raw_rx_len - g_acm.raw_rx_got;
+        uint32_t take = (avail < rem) ? avail : rem;
         if (take > 0u) {
-            memcpy((void *)(uintptr_t)(g_acm.raw_rx_addr + g_acm.raw_rx_got), data, take);
+            memcpy((void *)(uintptr_t)(g_acm.raw_rx_addr + g_acm.raw_rx_got), data + i, take);
             g_acm.raw_rx_got += take;
-            i = take;
+            i += take;
         }
         if (g_acm.raw_rx_got >= g_acm.raw_rx_len) {
             g_acm.raw_rx_active = false;
@@ -1847,7 +1853,10 @@ void acm_poll()
             uint8_t c = g_acm_rx_ring[g_acm.rx_tail];
             g_acm.rx_tail = (g_acm.rx_tail + 1u) % ACM_RX_RING_CAP;
             if (g_acm.raw_rx_active) {
+                bool was_ignore_lf = g_acm.ignore_next_lf;
                 g_acm.ignore_next_lf = false;
+                if (was_ignore_lf && c == '\n')
+                    continue;
                 *(uint8_t *)(uintptr_t)(g_acm.raw_rx_addr + g_acm.raw_rx_got) = c;
                 g_acm.raw_rx_got++;
                 if (g_acm.raw_rx_got >= g_acm.raw_rx_len) {
