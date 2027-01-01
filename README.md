@@ -28,8 +28,8 @@ devicetree /boot/DeviceTree.bin
 # disable codesigning
 options    cs_enforcement_disable=1
 
-# Apple logo will not be printed, so 'nu.'
-splash     "nu."
+# raw iBootIm (lzss, grey or argb)
+splash     /boot/applelogo.im
 ```
 
 Other supported entry types are `raw` (requires `load_addr`, optional `entry`), `dfu`, and `recovery`.

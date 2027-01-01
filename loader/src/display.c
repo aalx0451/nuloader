@@ -1,5 +1,4 @@
 #include <display.h>
-#include <glyph.h>
 #include <gpio.h>
 #include <hw_regs.h>
 #include <mipi.h>
@@ -282,49 +281,242 @@ void display_clear(uint32_t argb)
     display_fill_rect(0u, 0u, DISPLAY_WIDTH, DISPLAY_HEIGHT, argb);
 }
 
-void display_draw_splash(const char *text, uint32_t fg, uint32_t bg)
+constexpr uint32_t IB_HDR_SIZE = 64u;
+constexpr uint32_t IB_LZSS_N = 4096u;
+constexpr uint32_t IB_LZSS_F = 18u;
+constexpr uint32_t IB_TYPE_LZSS = 0x6c7a'7373u;
+constexpr uint32_t IB_FMT_ARGB = 0x6172'6762u;
+constexpr uint32_t IB_FMT_GREY = 0x6772'6579u;
+
+typedef struct {
+    display_read_fn_t read;
+    void *ctx;
+    uint32_t pos;
+    uint32_t len;
+    uint32_t rem;
+} ib_reader_t;
+
+typedef struct {
+    int32_t start_x;
+    int32_t start_y;
+    int32_t img_w;
+    int32_t img_h;
+    int32_t rotate_deg;
+    int32_t dx;
+    int32_t dy;
+    uint32_t bpp;
+    uint32_t bg_rgb;
+    uint32_t bg_alpha;
+    uint32_t px_pos;
+    uint8_t px[4];
+} ib_draw_state_t;
+
+[[gnu::section(".noinit")]] static uint8_t g_ibootim_in[4096];
+[[gnu::section(".noinit")]] static uint8_t g_ibootim_ring[IB_LZSS_N];
+
+static inline uint16_t ib_le16(const void *p)
 {
-    display_clear(bg);
-    if (text == nullptr || text[0] == '\0')
+    uint16_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static inline uint32_t ib_le32(const void *p)
+{
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static bool ib_next_byte(ib_reader_t *r, uint8_t *out)
+{
+    if (r->rem == 0u)
+        return false;
+    if (r->pos == r->len) {
+        uint32_t want = (r->rem > sizeof(g_ibootim_in)) ? (uint32_t)sizeof(g_ibootim_in) : r->rem;
+        uint32_t got = 0u;
+        if (!r->read(r->ctx, g_ibootim_in, want, &got) || got == 0u || got > want)
+            return false;
+        r->pos = 0u;
+        r->len = got;
+    }
+    *out = g_ibootim_in[r->pos++];
+    r->rem--;
+    return true;
+}
+
+static void ib_emit_byte(ib_draw_state_t *st, uint8_t byte)
+{
+    st->px[st->px_pos++] = byte;
+    if (st->px_pos < st->bpp)
         return;
+    st->px_pos = 0u;
 
-    constexpr uint32_t GLYPH_W = 20u, GLYPH_H = 40u; // 2.5x scaling: 8x16 -> 20x40
-    uint32_t max_chars = (DISPLAY_WIDTH - 32u) / GLYPH_W;
-    uint32_t len = (uint32_t)strlen(text);
-    if (len > max_chars)
-        len = max_chars;
-    if (len == 0u)
-        return;
+    uint32_t rgbvalue;
+    if (st->bpp == 4u) {
+        rgbvalue = ib_le32(st->px);
+    } else {
+        uint32_t g = (uint32_t)st->px[0] | ((uint32_t)st->px[1] << 8);
+        rgbvalue = (g << 16) | ((g & 0x00ffu) << 8) | (g & 0x00ffu);
+    }
 
-    uint32_t start_x = (DISPLAY_WIDTH - len * GLYPH_W) / 2u;
-    uint32_t start_y = (DISPLAY_HEIGHT - GLYPH_H) / 2u;
+    if (rgbvalue == 0xffff'ffffu)
+        rgbvalue = 0xff00'0000u;
 
-    static constexpr uint8_t X_MASK[GLYPH_W] = {
-        0x80u, 0x80u, 0x80u, 0x40u, 0x40u, 0x20u, 0x20u, 0x20u, 0x10u, 0x10u,
-        0x08u, 0x08u, 0x08u, 0x04u, 0x04u, 0x02u, 0x02u, 0x02u, 0x01u, 0x01u,
+    uint32_t b_alpha = rgbvalue >> 24;
+    uint32_t out_rgb = st->bg_rgb;
+    if (b_alpha != 0xffu && b_alpha != 0u) {
+        out_rgb = (((((out_rgb & 0x00ff'00ffu) * b_alpha) + 0x00ff'00ffu) >> 8) & 0x00ff'00ffu) |
+                  (((((out_rgb & 0x0000'ff00u) * b_alpha) + 0x0000'ff00u) >> 8) & 0x0000'ff00u);
+        out_rgb += rgbvalue;
+    } else if (b_alpha == 0u) {
+        out_rgb = rgbvalue;
+    }
+
+    uint32_t *dst =
+        (uint32_t *)(VRAM_BASE + (uintptr_t)(uint32_t)st->dy * DISPLAY_STRIDE) + (uint32_t)st->dx;
+    *dst = st->bg_alpha | (out_rgb & 0x00ff'ffffu);
+
+    if (st->rotate_deg == 0) {
+        if (++st->dx == st->start_x + st->img_w) {
+            st->dx = st->start_x;
+            st->dy++;
+        }
+    } else if (st->rotate_deg == 90) {
+        if (++st->dy == st->start_y + st->img_h) {
+            st->dy = st->start_y;
+            st->dx--;
+        }
+    } else {
+        if (--st->dy < st->start_y) {
+            st->dy = st->start_y + st->img_h - 1;
+            st->dx++;
+        }
+    }
+}
+
+bool display_draw_splash(display_read_fn_t read_fn,
+                         void *ctx,
+                         uint32_t file_size,
+                         uint32_t bg,
+                         int32_t rotate_deg)
+{
+    if (read_fn == nullptr || file_size < IB_HDR_SIZE)
+        return false;
+
+    ib_reader_t r = {
+        .read = read_fn,
+        .ctx = ctx,
+        .rem = IB_HDR_SIZE,
     };
 
-    for (uint32_t i = 0u; i < len; i++) {
-        const uint8_t *glyph = font_glyph((uint8_t)text[i]);
-        uint32_t gx = start_x + i * GLYPH_W;
-        uint32_t src_y = 0u, y_acc = 0u;
-        for (uint32_t dy = 0u; dy < GLYPH_H; dy++) {
-            uint8_t bits = glyph[src_y];
-            uint32_t *dst =
-                (uint32_t *)(VRAM_BASE + (uintptr_t)(start_y + dy) * DISPLAY_STRIDE) + gx;
-            if (bits != 0u) {
-                for (uint32_t dx = 0u; dx < GLYPH_W; dx++)
-                    if (bits & X_MASK[dx])
-                        dst[dx] = fg;
-            }
-            y_acc += 2u;
-            if (y_acc >= 5u) {
-                y_acc -= 5u;
-                src_y++;
+    uint8_t hdr[IB_HDR_SIZE];
+    for (uint32_t i = 0u; i < IB_HDR_SIZE; i++) {
+        if (!ib_next_byte(&r, &hdr[i]))
+            return false;
+    }
+
+    uint32_t type = ib_le32(hdr + 12u);
+    uint32_t fmt = ib_le32(hdr + 16u);
+    uint16_t w = ib_le16(hdr + 20u);
+    uint16_t h = ib_le16(hdr + 22u);
+    int16_t h_off = (int16_t)ib_le16(hdr + 24u);
+    int16_t v_off = (int16_t)ib_le16(hdr + 26u);
+    uint32_t data_len = ib_le32(hdr + 28u);
+
+    uint32_t bpp = (fmt == IB_FMT_ARGB) ? 4u : (fmt == IB_FMT_GREY) ? 2u : 0u;
+    if (memcmp(hdr, "iBootIm", 8u) != 0 || type != IB_TYPE_LZSS || bpp == 0u || w == 0u || h == 0u)
+        return false;
+
+    uint32_t avail = file_size - IB_HDR_SIZE;
+    uint32_t comp_len = (data_len != 0u) ? data_len : avail;
+    if (comp_len == 0u || comp_len > avail)
+        return false;
+
+    int32_t img_w, img_h, off_x, off_y;
+    if (rotate_deg == 0) {
+        img_w = (int32_t)w;
+        img_h = (int32_t)h;
+        off_x = (int32_t)h_off;
+        off_y = (int32_t)v_off;
+    } else if (rotate_deg == 90 || rotate_deg == -90) {
+        img_w = (int32_t)h;
+        img_h = (int32_t)w;
+        off_x = (int32_t)v_off * ((rotate_deg == 90) ? -1 : 1);
+        off_y = (int32_t)h_off * ((rotate_deg == 90) ? 1 : -1);
+    } else {
+        return false;
+    }
+
+    int32_t start_x = (((int32_t)DISPLAY_WIDTH - img_w) / 2) + off_x;
+    int32_t start_y = (((int32_t)DISPLAY_HEIGHT - img_h) / 2) + off_y;
+    if (start_x < 0 || start_y < 0 || start_x + img_w > (int32_t)DISPLAY_WIDTH ||
+        start_y + img_h > (int32_t)DISPLAY_HEIGHT) {
+        return false;
+    }
+
+    uint32_t bg_rgb = bg & 0x00ff'ffffu;
+    if (bg_rgb == 0x00ff'ffffu)
+        bg_rgb = 0u;
+    uint32_t bg_alpha = bg & 0xff00'0000u;
+
+    display_clear(bg_alpha | bg_rgb);
+
+    ib_draw_state_t st = {
+        .start_x = start_x,
+        .start_y = start_y,
+        .img_w = img_w,
+        .img_h = img_h,
+        .rotate_deg = rotate_deg,
+        .dx = (rotate_deg == 90) ? (start_x + img_w - 1) : start_x,
+        .dy = (rotate_deg == -90) ? (start_y + img_h - 1) : start_y,
+        .bpp = bpp,
+        .bg_rgb = bg_rgb,
+        .bg_alpha = bg_alpha,
+    };
+
+    memset_explicit(g_ibootim_ring, ' ', IB_LZSS_N);
+    r.rem = comp_len;
+
+    uint32_t total_bytes = (uint32_t)w * (uint32_t)h * bpp;
+    uint32_t ring_pos = IB_LZSS_N - IB_LZSS_F;
+    uint32_t flags = 0u;
+    uint32_t out_bytes = 0u;
+
+    while (out_bytes < total_bytes) {
+        flags >>= 1;
+        if ((flags & 0x100u) == 0u) {
+            uint8_t fb = 0u;
+            if (!ib_next_byte(&r, &fb))
+                break;
+            flags = (uint32_t)fb | 0xff00u;
+        }
+        if (flags & 1u) {
+            uint8_t b = 0u;
+            if (!ib_next_byte(&r, &b))
+                break;
+            g_ibootim_ring[ring_pos] = b;
+            ring_pos = (ring_pos + 1u) & (IB_LZSS_N - 1u);
+            ib_emit_byte(&st, b);
+            out_bytes++;
+        } else {
+            uint8_t lo = 0u, hi = 0u;
+            if (!ib_next_byte(&r, &lo) || !ib_next_byte(&r, &hi))
+                break;
+            uint32_t off = (uint32_t)lo | (((uint32_t)hi & 0xf0u) << 4);
+            uint32_t mlen = ((uint32_t)hi & 0x0fu) + 3u;
+            for (uint32_t k = 0u; k < mlen && out_bytes < total_bytes; k++) {
+                uint8_t b = g_ibootim_ring[(off + k) & (IB_LZSS_N - 1u)];
+                g_ibootim_ring[ring_pos] = b;
+                ring_pos = (ring_pos + 1u) & (IB_LZSS_N - 1u);
+                ib_emit_byte(&st, b);
+                out_bytes++;
             }
         }
     }
+
     vram_flush();
+    return out_bytes == total_bytes;
 }
 
 void display_quiesce()

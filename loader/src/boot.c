@@ -201,6 +201,25 @@ static void boot_quiesce_display()
     display_quiesce();
 }
 
+static bool boot_splash_read(void *ctx, void *buf, uint32_t len, uint32_t *out_read)
+{
+    return io_fs_read((fs_file_t *)ctx, buf, len, out_read);
+}
+
+static void boot_draw_splash(const char *path)
+{
+    fs_file_t sf;
+    if (!io_fs_open(&sf, path) || sf.size == 0ull || sf.size > 0xffff'ffffull) {
+        io_fs_close(&sf);
+        display_clear(0xff00'0000u);
+        return;
+    }
+    defer io_fs_close(&sf);
+
+    if (!display_draw_splash(boot_splash_read, &sf, (uint32_t)sf.size, 0xff00'0000u, 90))
+        display_clear(0xff00'0000u);
+}
+
 static bool boot_range_ok(uint32_t addr, uint32_t size)
 {
     uint32_t self_start = (uint32_t)exec_self_start();
@@ -476,7 +495,7 @@ static bool boot_xnu_finalize(const macho_image_t *img,
     if (quiesce_display)
         boot_quiesce_display();
     else if (splash != nullptr && splash[0] != '\0')
-        display_draw_splash(splash, 0xffff'ffffu, 0xff00'0000u);
+        boot_draw_splash(splash);
 
     quiesce_platform_for_xnu();
 
