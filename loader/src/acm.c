@@ -621,9 +621,13 @@ static void cmd_md(uint32_t argc, char *const argv[])
     if (len > ACM_MAX_DUMP)
         len = ACM_MAX_DUMP;
     if (!exec_in_dram(addr, len)) {
-        uint32_t w = addr & ~3u, wl = ((addr + len + 3u) & ~3u) - w;
+        uint64_t w = (uint64_t)(addr & ~3u);
+        uint64_t end = ((uint64_t)addr + len + 3ull) & ~3ull;
+        if (end > 0x1'0000'0000ull)
+            end = 0x1'0000'0000ull;
+        uint32_t wl = (uint32_t)(end - w);
         for (uint32_t off = 0u; off < wl; off += 16u) {
-            acm_printf("%08x:", w + off);
+            acm_printf("%08x:", (uint32_t)(w + off));
             for (uint32_t i = 0u; i < 16u && off + i < wl; i += 4u)
                 acm_printf(" %08x", mmio_read32((uintptr_t)(w + off + i)));
             acm_puts("\r\n");
@@ -694,7 +698,7 @@ static void cmd_i2c(uint32_t argc, char *const argv[])
         uint32_t a = 0u, r = 0u, n = 1u;
         if (!parse_u32(argv[2], &a) || !parse_u32(argv[3], &r) ||
             (argc >= 5u && !parse_u32(argv[4], &n)) || a > 0x7fu || r > 0xffu || n == 0u ||
-            r + n > 256u) {
+            n > 256u - r) {
             acm_err("invalid i2c args");
             return;
         }
