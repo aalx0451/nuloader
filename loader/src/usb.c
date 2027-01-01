@@ -507,7 +507,10 @@ static void otg_handle_bus_reset()
     otg_wr(USBOTG_REG_GINTMSK,
            DWC_GINT_USBRST | DWC_GINT_ENUMDONE | DWC_GINT_USBSUSP | DWC_GINT_WKUPINT |
                DWC_GINT_OEPINT | DWC_GINT_IEPINT);
-    otg_wr(USBOTG_REG_DOEPMSK, DWC_DOEP_SETUP | DWC_DOEP_XFERCOMPL | DWC_DOEP_AHBERR);
+    uint32_t doepmsk = DWC_DOEP_SETUP | DWC_DOEP_XFERCOMPL | DWC_DOEP_AHBERR;
+    if (g_usb.core_rev >= 0x300au)
+        doepmsk |= DWC_DOEP_STUPKTRCVD;
+    otg_wr(USBOTG_REG_DOEPMSK, doepmsk);
     otg_wr(USBOTG_REG_DIEPMSK, DWC_DIEP_XFERCOMPL | DWC_DIEP_TIMEOUT | DWC_DIEP_AHBERR);
     otg_wr(USBOTG_REG_DAINTMSK, 1u | (1u << 16));
 
