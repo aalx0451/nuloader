@@ -22,6 +22,7 @@
 
 constexpr uint32_t ACM_LINE_CAP = 512u;
 constexpr uint32_t ACM_HIST_CAP = 8u;
+constexpr uint32_t ACM_RX_RING_CAP = 2048u;
 constexpr uint32_t ACM_TX_WAIT_US = 500'000u;
 constexpr uint32_t ACM_MAX_DUMP = 64u * 1024u;
 constexpr uint32_t ACM_MAX_XFER = 64u * 1024u * 1024u;
@@ -45,6 +46,8 @@ typedef struct {
     uint32_t raw_rx_addr;
     uint32_t raw_rx_len;
     uint32_t raw_rx_got;
+    uint32_t rx_head;
+    uint32_t rx_tail;
     bool running;
     bool shell_open;
     bool reopen_shell;
@@ -79,6 +82,7 @@ static acm_state_t g_acm;
 static bool g_acm_inited;
 static char g_acm_serial[64];
 [[gnu::section(".noinit")]] static uint8_t g_io_buf[4096];
+[[gnu::section(".noinit")]] static uint8_t g_acm_rx_ring[ACM_RX_RING_CAP];
 [[gnu::section(".noinit")]] static boot_entry_t g_entries[MAX_BOOT_ENTRIES];
 [[gnu::section(".noinit")]] static char g_fmt_buf[1024];
 
@@ -1585,6 +1589,7 @@ static void acm_reset_line()
 static void acm_cb_state(bool active, [[maybe_unused]] void *ctx)
 {
     acm_reset_line();
+    g_acm.rx_head = g_acm.rx_tail = 0u;
     g_acm.raw_rx_active = g_acm.raw_rx_done = false;
     g_acm.line_ready = g_acm.cancel_line = g_acm.clear_redraw = g_acm.eof_exit = false;
     g_acm.ignore_next_lf = false;
@@ -1593,126 +1598,135 @@ static void acm_cb_state(bool active, [[maybe_unused]] void *ctx)
     g_acm.dtr_banner = active;
 }
 
+static void acm_process_rx_byte(uint8_t c)
+{
+    bool was_ignore_lf = g_acm.ignore_next_lf;
+    g_acm.ignore_next_lf = false;
+    if (was_ignore_lf && c == '\n')
+        return;
+    if (!g_acm.shell_open) {
+        if (c == '\r' || c == '\n')
+            g_acm.reopen_shell = true;
+        return;
+    }
+    if (g_acm.esc_state == 1u) {
+        if (c == '[') {
+            g_acm.esc_state = 2u;
+            g_acm.esc_param = 0u;
+        } else if (c == 'O') {
+            g_acm.esc_state = 3u;
+        } else {
+            g_acm.esc_state = 0u;
+        }
+        return;
+    }
+    if (g_acm.esc_state == 2u) {
+        if (c >= '0' && c <= '9') {
+            if (g_acm.esc_param < 1000u)
+                g_acm.esc_param = g_acm.esc_param * 10u + (uint32_t)(c - '0');
+        } else if (c == ';' || c == '?') {
+            // skip modifiers / private prefix
+        } else if (c >= 0x40u && c <= 0x7eu) {
+            uint32_t param = g_acm.esc_param;
+            g_acm.esc_state = g_acm.esc_param = 0u;
+            acm_handle_csi(c, param);
+        } else {
+            g_acm.esc_state = g_acm.esc_param = 0u;
+        }
+        return;
+    }
+    if (g_acm.esc_state == 3u) {
+        g_acm.esc_state = 0u;
+        if (c == 'A' || c == 'B' || c == 'C' || c == 'D' || c == 'H' || c == 'F')
+            acm_handle_csi(c, 0u);
+        return;
+    }
+
+    if (c == 0x1bu) {
+        g_acm.esc_state = 1u;
+    } else if (c == 0x01u) {
+        acm_move_cursor(0u);
+    } else if (c == 0x05u) {
+        acm_move_cursor(g_acm.line_len);
+    } else if (c == 0x03u) {
+        acm_reset_line();
+        g_acm.cancel_line = true;
+    } else if (c == 0x04u) {
+        if (g_acm.line_len == 0u) {
+            acm_reset_line();
+            g_acm.eof_exit = true;
+        } else if (g_acm.line_pos < g_acm.line_len) {
+            acm_delete_span(g_acm.line_pos, g_acm.line_pos + 1u);
+        }
+    } else if (c == 0x0bu) {
+        if (g_acm.line_pos < g_acm.line_len) {
+            g_acm.line_len = g_acm.line_pos;
+            if (g_acm.echo)
+                usb_serial_write("\x1b[K", 3u);
+        }
+    } else if (c == 0x0cu) {
+        g_acm.clear_redraw = true;
+    } else if (c == 0x15u) {
+        if (g_acm.line_pos > 0u)
+            acm_delete_span(0u, g_acm.line_pos);
+    } else if (c == 0x17u) {
+        uint32_t dst = g_acm.line_pos;
+        while (dst > 0u && g_acm.line[dst - 1u] == ' ')
+            dst--;
+        while (dst > 0u && g_acm.line[dst - 1u] != ' ')
+            dst--;
+        if (dst < g_acm.line_pos)
+            acm_delete_span(dst, g_acm.line_pos);
+    } else if (c == '\r' || c == '\n') {
+        g_acm.ignore_next_lf = (c == '\r');
+        if (g_acm.line_ready)
+            return;
+        g_acm.line[g_acm.line_len] = '\0';
+        strlcpy(g_acm.exec_line, g_acm.line, ACM_LINE_CAP);
+        acm_reset_line();
+        g_acm.line_ready = true;
+    } else if (c == '\b' || c == 0x7fu) {
+        if (g_acm.line_pos > 0u)
+            acm_delete_span(g_acm.line_pos - 1u, g_acm.line_pos);
+    } else if (c >= 0x20u && c <= 0x7eu && g_acm.line_len + 1u < ACM_LINE_CAP) {
+        if (g_acm.line_pos == g_acm.line_len) {
+            g_acm.line[g_acm.line_len++] = (char)c;
+            g_acm.line_pos++;
+            if (g_acm.echo)
+                usb_serial_write(&c, 1u);
+        } else {
+            uint32_t pos = g_acm.line_pos;
+            memmove(g_acm.line + pos + 1u, g_acm.line + pos, g_acm.line_len - pos);
+            g_acm.line[pos] = (char)c;
+            g_acm.line_len++;
+            g_acm.line_pos++;
+            acm_redraw_tail(pos, false);
+        }
+    }
+}
+
 static void acm_cb_rx(const uint8_t *data, uint32_t len, [[maybe_unused]] void *ctx)
 {
-    if (g_acm.raw_rx_active) {
+    uint32_t i = 0u;
+    if (g_acm.raw_rx_active && g_acm.rx_head == g_acm.rx_tail) {
         g_acm.ignore_next_lf = false;
         uint32_t rem = g_acm.raw_rx_len - g_acm.raw_rx_got, take = (len < rem) ? len : rem;
         if (take > 0u) {
             memcpy((void *)(uintptr_t)(g_acm.raw_rx_addr + g_acm.raw_rx_got), data, take);
             g_acm.raw_rx_got += take;
+            i = take;
         }
         if (g_acm.raw_rx_got >= g_acm.raw_rx_len) {
             g_acm.raw_rx_active = false;
             g_acm.raw_rx_done = true;
         }
-        return;
     }
-    for (uint32_t i = 0u; i < len; i++) {
-        uint8_t c = data[i];
-        bool was_ignore_lf = g_acm.ignore_next_lf;
-        g_acm.ignore_next_lf = false;
-        if (was_ignore_lf && c == '\n')
-            continue;
-        if (!g_acm.shell_open) {
-            if (c == '\r' || c == '\n')
-                g_acm.reopen_shell = true;
-            continue;
-        }
-        if (g_acm.esc_state == 1u) {
-            if (c == '[') {
-                g_acm.esc_state = 2u;
-                g_acm.esc_param = 0u;
-            } else if (c == 'O') {
-                g_acm.esc_state = 3u;
-            } else {
-                g_acm.esc_state = 0u;
-            }
-            continue;
-        }
-        if (g_acm.esc_state == 2u) {
-            if (c >= '0' && c <= '9') {
-                if (g_acm.esc_param < 1000u)
-                    g_acm.esc_param = g_acm.esc_param * 10u + (uint32_t)(c - '0');
-            } else if (c == ';' || c == '?') {
-                // skip modifiers / private prefix
-            } else if (c >= 0x40u && c <= 0x7eu) {
-                uint32_t param = g_acm.esc_param;
-                g_acm.esc_state = g_acm.esc_param = 0u;
-                acm_handle_csi(c, param);
-            } else {
-                g_acm.esc_state = g_acm.esc_param = 0u;
-            }
-            continue;
-        }
-        if (g_acm.esc_state == 3u) {
-            g_acm.esc_state = 0u;
-            if (c == 'A' || c == 'B' || c == 'C' || c == 'D' || c == 'H' || c == 'F')
-                acm_handle_csi(c, 0u);
-            continue;
-        }
-
-        if (c == 0x1bu) {
-            g_acm.esc_state = 1u;
-        } else if (c == 0x01u) {
-            acm_move_cursor(0u);
-        } else if (c == 0x05u) {
-            acm_move_cursor(g_acm.line_len);
-        } else if (c == 0x03u) {
-            acm_reset_line();
-            g_acm.cancel_line = true;
-        } else if (c == 0x04u) {
-            if (g_acm.line_len == 0u) {
-                acm_reset_line();
-                g_acm.eof_exit = true;
-            } else if (g_acm.line_pos < g_acm.line_len) {
-                acm_delete_span(g_acm.line_pos, g_acm.line_pos + 1u);
-            }
-        } else if (c == 0x0bu) {
-            if (g_acm.line_pos < g_acm.line_len) {
-                g_acm.line_len = g_acm.line_pos;
-                if (g_acm.echo)
-                    usb_serial_write("\x1b[K", 3u);
-            }
-        } else if (c == 0x0cu) {
-            g_acm.clear_redraw = true;
-        } else if (c == 0x15u) {
-            if (g_acm.line_pos > 0u)
-                acm_delete_span(0u, g_acm.line_pos);
-        } else if (c == 0x17u) {
-            uint32_t dst = g_acm.line_pos;
-            while (dst > 0u && g_acm.line[dst - 1u] == ' ')
-                dst--;
-            while (dst > 0u && g_acm.line[dst - 1u] != ' ')
-                dst--;
-            if (dst < g_acm.line_pos)
-                acm_delete_span(dst, g_acm.line_pos);
-        } else if (c == '\r' || c == '\n') {
-            g_acm.ignore_next_lf = (c == '\r');
-            if (g_acm.line_ready)
-                continue;
-            g_acm.line[g_acm.line_len] = '\0';
-            strlcpy(g_acm.exec_line, g_acm.line, ACM_LINE_CAP);
-            acm_reset_line();
-            g_acm.line_ready = true;
-        } else if (c == '\b' || c == 0x7fu) {
-            if (g_acm.line_pos > 0u)
-                acm_delete_span(g_acm.line_pos - 1u, g_acm.line_pos);
-        } else if (c >= 0x20u && c <= 0x7eu && g_acm.line_len + 1u < ACM_LINE_CAP) {
-            if (g_acm.line_pos == g_acm.line_len) {
-                g_acm.line[g_acm.line_len++] = (char)c;
-                g_acm.line_pos++;
-                if (g_acm.echo)
-                    usb_serial_write(&c, 1u);
-            } else {
-                uint32_t pos = g_acm.line_pos;
-                memmove(g_acm.line + pos + 1u, g_acm.line + pos, g_acm.line_len - pos);
-                g_acm.line[pos] = (char)c;
-                g_acm.line_len++;
-                g_acm.line_pos++;
-                acm_redraw_tail(pos, false);
-            }
-        }
+    for (; i < len; i++) {
+        uint32_t next = (g_acm.rx_head + 1u) % ACM_RX_RING_CAP;
+        if (next == g_acm.rx_tail)
+            break;
+        g_acm_rx_ring[g_acm.rx_head] = data[i];
+        g_acm.rx_head = next;
     }
 }
 
@@ -1745,6 +1759,7 @@ void acm_start()
     }
 
     acm_reset_line();
+    g_acm.rx_head = g_acm.rx_tail = 0u;
     g_acm.pending = ACM_PEND_NONE;
     g_acm.shell_open = g_acm.reopen_shell = g_acm.dtr_banner = false;
     g_acm.con_open = g_acm.screen_owned = false;
@@ -1762,6 +1777,7 @@ void acm_stop()
     g_acm.running = false;
     g_acm.shell_open = g_acm.reopen_shell = g_acm.dtr_banner = false;
     g_acm.con_open = g_acm.screen_owned = false;
+    g_acm.rx_head = g_acm.rx_tail = 0u;
     g_acm.raw_rx_active = g_acm.raw_rx_done = false;
     g_acm.line_ready = g_acm.cancel_line = g_acm.clear_redraw = g_acm.eof_exit = false;
     g_acm.ignore_next_lf = false;
@@ -1799,70 +1815,92 @@ void acm_poll()
         return;
     usb_poll();
 
-    if (g_acm.dtr_banner || g_acm.reopen_shell) {
-        g_acm.dtr_banner = false;
-        g_acm.reopen_shell = false;
-        g_acm.shell_open = true;
-        acm_reset_line();
-        acm_crlf("\r\n\x1b[1;36mnuloader acm shell\x1b[0m (type 'help')");
-        acm_prompt();
-    }
-    if (g_acm.raw_rx_done) {
-        g_acm.raw_rx_done = false;
-        acm_sha1_t ctx;
-        uint8_t dg[20];
-        sha1_init(&ctx);
-        sha1_update(&ctx, (const void *)(uintptr_t)g_acm.raw_rx_addr, g_acm.raw_rx_len);
-        sha1_final(&ctx, dg);
-        acm_printf("OK %u sha1:", g_acm.raw_rx_len);
-        acm_print_sha1(dg);
-        acm_puts("\r\n");
-        if (g_acm.shell_open)
-            acm_prompt();
-    }
-    if (g_acm.eof_exit) {
-        g_acm.eof_exit = false;
-        g_acm.shell_open = false;
-        acm_crlf("^D\r\nbye (press Enter to reopen)");
-    }
-    if (g_acm.cancel_line) {
-        g_acm.cancel_line = false;
-        if (g_acm.echo)
-            acm_puts("^C\r\n");
-        if (g_acm.shell_open)
-            acm_prompt();
-    }
-    if (g_acm.clear_redraw) {
-        g_acm.clear_redraw = false;
-        acm_puts("\x1b[2J\x1b[H");
-        if (g_acm.shell_open) {
-            acm_prompt();
-            if (g_acm.echo && g_acm.line_len > 0u) {
-                usb_serial_write(g_acm.line, g_acm.line_len);
-                if (g_acm.line_len > g_acm.line_pos)
-                    acm_tx_move(g_acm.line_len - g_acm.line_pos, 'D');
+    do {
+        while (g_acm.running && g_acm.rx_tail != g_acm.rx_head && g_acm.pending == ACM_PEND_NONE &&
+               !g_acm.dtr_banner && !g_acm.reopen_shell && !g_acm.raw_rx_done && !g_acm.eof_exit &&
+               !g_acm.cancel_line && !g_acm.clear_redraw && !g_acm.line_ready) {
+            uint8_t c = g_acm_rx_ring[g_acm.rx_tail];
+            g_acm.rx_tail = (g_acm.rx_tail + 1u) % ACM_RX_RING_CAP;
+            if (g_acm.raw_rx_active) {
+                g_acm.ignore_next_lf = false;
+                *(uint8_t *)(uintptr_t)(g_acm.raw_rx_addr + g_acm.raw_rx_got) = c;
+                g_acm.raw_rx_got++;
+                if (g_acm.raw_rx_got >= g_acm.raw_rx_len) {
+                    g_acm.raw_rx_active = false;
+                    g_acm.raw_rx_done = true;
+                }
+                continue;
             }
+            acm_process_rx_byte(c);
         }
-    }
-    if (g_acm.line_ready) {
-        g_acm.line_ready = false;
-        if (g_acm.echo)
+
+        if (g_acm.dtr_banner || g_acm.reopen_shell) {
+            g_acm.dtr_banner = false;
+            g_acm.reopen_shell = false;
+            g_acm.shell_open = true;
+            acm_reset_line();
+            acm_crlf("\r\n\x1b[1;36mnuloader acm shell\x1b[0m (type 'help')");
+            acm_prompt();
+        }
+        if (g_acm.raw_rx_done) {
+            g_acm.raw_rx_done = false;
+            acm_sha1_t ctx;
+            uint8_t dg[20];
+            sha1_init(&ctx);
+            sha1_update(&ctx, (const void *)(uintptr_t)g_acm.raw_rx_addr, g_acm.raw_rx_len);
+            sha1_final(&ctx, dg);
+            acm_printf("OK %u sha1:", g_acm.raw_rx_len);
+            acm_print_sha1(dg);
             acm_puts("\r\n");
-        if (g_acm.exec_line[0] != '\0') {
-            g_acm.cancel_autoboot = true;
-            if (g_acm.hist_count == 0u ||
-                strcmp(g_acm.hist[(g_acm.hist_write + ACM_HIST_CAP - 1u) % ACM_HIST_CAP],
-                       g_acm.exec_line) != 0) {
-                strlcpy(g_acm.hist[g_acm.hist_write], g_acm.exec_line, ACM_LINE_CAP);
-                g_acm.hist_write = (g_acm.hist_write + 1u) % ACM_HIST_CAP;
-                if (g_acm.hist_count < ACM_HIST_CAP)
-                    g_acm.hist_count++;
-            }
-            acm_exec_line(g_acm.exec_line);
+            if (g_acm.shell_open)
+                acm_prompt();
         }
-        if (g_acm.pending == ACM_PEND_NONE && !g_acm.raw_rx_active && g_acm.shell_open)
-            acm_prompt();
-    }
+        if (g_acm.eof_exit) {
+            g_acm.eof_exit = false;
+            g_acm.shell_open = false;
+            acm_crlf("^D\r\nbye (press Enter to reopen)");
+        }
+        if (g_acm.cancel_line) {
+            g_acm.cancel_line = false;
+            if (g_acm.echo)
+                acm_puts("^C\r\n");
+            if (g_acm.shell_open)
+                acm_prompt();
+        }
+        if (g_acm.clear_redraw) {
+            g_acm.clear_redraw = false;
+            acm_puts("\x1b[2J\x1b[H");
+            if (g_acm.shell_open) {
+                acm_prompt();
+                if (g_acm.echo && g_acm.line_len > 0u) {
+                    usb_serial_write(g_acm.line, g_acm.line_len);
+                    if (g_acm.line_len > g_acm.line_pos)
+                        acm_tx_move(g_acm.line_len - g_acm.line_pos, 'D');
+                }
+            }
+        }
+        if (g_acm.line_ready) {
+            g_acm.line_ready = false;
+            if (g_acm.echo)
+                acm_puts("\r\n");
+            if (g_acm.exec_line[0] != '\0') {
+                g_acm.cancel_autoboot = true;
+                if (g_acm.hist_count == 0u ||
+                    strcmp(g_acm.hist[(g_acm.hist_write + ACM_HIST_CAP - 1u) % ACM_HIST_CAP],
+                           g_acm.exec_line) != 0) {
+                    strlcpy(g_acm.hist[g_acm.hist_write], g_acm.exec_line, ACM_LINE_CAP);
+                    g_acm.hist_write = (g_acm.hist_write + 1u) % ACM_HIST_CAP;
+                    if (g_acm.hist_count < ACM_HIST_CAP)
+                        g_acm.hist_count++;
+                }
+                acm_exec_line(g_acm.exec_line);
+            }
+            if (g_acm.running && g_acm.pending == ACM_PEND_NONE && !g_acm.raw_rx_active &&
+                g_acm.shell_open)
+                acm_prompt();
+        }
+    } while (g_acm.running && g_acm.rx_tail != g_acm.rx_head && g_acm.pending == ACM_PEND_NONE);
+
     if (g_acm.pending != ACM_PEND_NONE) {
         acm_pend_t p = g_acm.pending;
         g_acm.pending = ACM_PEND_NONE;
