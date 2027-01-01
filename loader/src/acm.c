@@ -1021,6 +1021,7 @@ static void cmd_boot_or_exec(const char *cmd, uint32_t argc, char *const argv[])
         uint32_t tramp = 0u;
         if (!exec_in_dram(addr, len) || !exec_in_dram(dst, len) ||
             !exec_in_dram(ent & ~1u, (ent & 1u) ? 2u : 4u) ||
+            (((ent & 1u) == 0u) && ((ent & 3u) != 0u)) ||
             !exec_pick_trampoline(dst, len, addr, len, &tramp)) {
             acm_err("unsafe DRAM range or no trampoline");
             return;
