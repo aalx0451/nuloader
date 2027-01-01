@@ -344,15 +344,23 @@ static void otg_arm_bulk_out_ep4()
 {
     if (!g_usb.bulk_rx_active)
         return;
+    if (g_usb.bulk_rx_got >= g_usb.bulk_rx_cap) {
+        g_usb.bulk_rx_active = false;
+        return;
+    }
     uint32_t mps = bulk_mps();
     uint32_t rem = g_usb.bulk_rx_cap - g_usb.bulk_rx_got;
     uint32_t max_chunk = g_usb.max_dma_size & ~(mps - 1u);
     uint32_t max_pkts_bytes = g_usb.max_pkt_cnt * mps;
     if (max_chunk > max_pkts_bytes)
         max_chunk = max_pkts_bytes;
+    if (max_chunk == 0u) {
+        g_usb.bulk_rx_active = false;
+        return;
+    }
 
     uint32_t chunk = (rem > max_chunk) ? max_chunk : rem;
-    uint32_t pkts = (chunk == 0u) ? 1u : ((chunk + mps - 1u) / mps);
+    uint32_t pkts = (chunk + mps - 1u) / mps;
     chunk = pkts * mps;
 
     g_usb.bulk_rx_chunk = chunk;
