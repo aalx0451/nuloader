@@ -61,8 +61,7 @@ static bool dt_parse_node_shallow(dt_tree_t *dt, uint32_t node_off, dt_node_info
                 wr32(dt->buf + dt->size, 4u);
                 dt->size += 8u;
             } else {
-                cur += DT_PROP_NAME_LEN;
-                break;
+                return false;
             }
         }
         if (cur > dt->size || dt->size - cur < DT_PROP_HDR_LEN)
