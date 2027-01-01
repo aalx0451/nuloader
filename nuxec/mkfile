@@ -26,6 +26,7 @@ clean:VQ:
 
 install:VQ: $TARGET
     printf "\tINSTALL\t%s\n" $prereq
+    install -d -m 755 $DESTDIR$PREFIX$BINDIR
     install -m 755 $prereq $DESTDIR$PREFIX$BINDIR
 
 uninstall:VQ:
