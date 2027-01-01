@@ -377,7 +377,11 @@ static bool boot_xnu_finalize(const macho_image_t *img,
     char cmdline[256];
     strlcpy(cmdline, (bootargs != nullptr) ? bootargs : "", (uint32_t)sizeof(cmdline));
 
-    if (rd_size > 0u && rd_size < 0xfffff001) {
+    if (rd_size > 0u) {
+        if (rd_size > MAX_IMAGE_SIZE) {
+            *err_msg = "ramdisk too large";
+            return false;
+        }
         uint32_t rd_phys = cursor_phys;
         uint32_t rd_alloc_size = __builtin_align_up(rd_size, 4096u);
         if (!boot_range_ok(rd_phys, rd_alloc_size)) {
