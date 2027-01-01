@@ -463,10 +463,16 @@ static bool boot_xnu_finalize(const macho_image_t *img,
         return false;
     }
 
+    bool drew_splash = false;
+    if (!quiesce_display && splash != nullptr && splash[0] != '\0') {
+        boot_draw_splash(splash);
+        drew_splash = true;
+    }
+
     pmgr_xnu_info_t pm = {};
     pmgr_prepare_for_xnu(&pm);
 
-    if (print_info) {
+    if (print_info && !drew_splash) {
         printf("BootArgs @ 0x%08x, topOfKernelData=0x%08x\n", bootargs_phys, top_of_kernel_data);
         printf("Args: [%s]\n", ba->command_line);
         printf("PMGR pre : cpu=0x%08x perf=0x%08x pll0=0x%08x b0=0x%02x b2=0x%02x\n",
@@ -486,8 +492,6 @@ static bool boot_xnu_finalize(const macho_image_t *img,
 
     if (quiesce_display)
         boot_quiesce_display();
-    else if (splash != nullptr && splash[0] != '\0')
-        boot_draw_splash(splash);
 
     quiesce_platform_for_xnu();
 
