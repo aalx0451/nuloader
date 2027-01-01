@@ -102,6 +102,9 @@ static usb_session_ctx_t g_ctx;
 static checkm8_guard_t g_cm8;
 #ifndef NUDFU
 static macho_image_t g_pending_img;
+static uint32_t g_rec_bg;
+static uint32_t g_rec_pic_addr;
+static uint32_t g_rec_pic_len;
 [[gnu::section(".noinit")]] static env_slot_t g_env[ENV_CAP];
 [[gnu::section(".noinit")]] static uint8_t g_lzss_win[4096u + 17u];
 #endif
@@ -354,7 +357,8 @@ static bool img3_unwrap_data(uint32_t *in_out_addr, uint32_t *in_out_len, const 
             uint32_t w0 = le32(p + data_off), w1 = le32(p + data_off + 4u);
             plain = (w0 == 0xe59f'f018u && w1 == 0xe59f'f018u) ||
                     (w0 == 0xf10c'01c0u && w1 == 0xe3a0'0000u) || w0 == 0xfeed'faceu ||
-                    be32(p + data_off) == 0x636f'6d70u;
+                    be32(p + data_off) == 0x636f'6d70u ||
+                    !memcmp(p + data_off, "iBootIm", 8u);
         }
         if (!plain) {
             *out_err = "encrypted Img3 (KBAG)";
@@ -1122,6 +1126,104 @@ static bool rec_cmd_go(uint32_t argc, char *const argv[], bool serial_out)
     return true;
 }
 
+typedef struct {
+    const uint8_t *ptr;
+    uint32_t off;
+    uint32_t len;
+} mem_read_ctx_t;
+
+static bool rec_mem_read(void *ctx, void *buf, uint32_t len, uint32_t *out_read)
+{
+    auto *m = (mem_read_ctx_t *)ctx;
+    uint32_t rem = (m->off < m->len) ? (m->len - m->off) : 0u;
+    uint32_t take = (len < rem) ? len : rem;
+    if (take > 0u) {
+        memcpy(buf, m->ptr + m->off, take);
+        m->off += take;
+    }
+    *out_read = take;
+    return take > 0u;
+}
+
+static bool rec_draw_mem_picture(uint32_t addr, uint32_t len, uint32_t bg)
+{
+    mem_read_ctx_t mr = {
+        .ptr = (const uint8_t *)(uintptr_t)addr,
+        .len = len,
+    };
+    return display_draw_splash(rec_mem_read, &mr, len, bg, 90);
+}
+
+static bool rec_cmd_bgcolor(uint32_t argc, char *const argv[], bool serial_out)
+{
+    uint32_t r = 0u, g = 0u, b = 0u;
+    if (argc != 4u || !parse_u32(argv[1], &r) || !parse_u32(argv[2], &g) ||
+        !parse_u32(argv[3], &b) || r > 255u || g > 255u || b > 255u) {
+        rec_out_err(serial_out, "bgcolor: expected <r> <g> <b> (0..255)");
+        return false;
+    }
+
+    g_rec_bg = 0xff00'0000u | (r << 16) | (g << 8) | b;
+    if (g_rec_pic_len > 0u && rec_draw_mem_picture(g_rec_pic_addr, g_rec_pic_len, g_rec_bg))
+        return true;
+
+    g_rec_pic_addr = g_rec_pic_len = 0u;
+    display_clear(g_rec_bg);
+    return true;
+}
+
+static bool rec_cmd_setpicture(uint32_t argc, char *const argv[], bool serial_out)
+{
+    uint32_t addr = rec_env_u32("loadaddr", g_ctx.rx_base);
+    uint32_t len = rec_env_u32("filesize", 0u);
+    bool clear_if_empty = (argc == 1u);
+
+    if (argc == 2u) {
+        uint32_t v = 0u;
+        if (!parse_u32(argv[1], &v)) {
+            rec_out_err(serial_out, "setpicture: invalid argument");
+            return false;
+        }
+        if (v >= 0x8000'0000u)
+            addr = v;
+        else if (v == 0u)
+            clear_if_empty = true;
+    } else if (argc >= 3u) {
+        if (!parse_u32(argv[1], &len) || !parse_u32(argv[2], &addr)) {
+            rec_out_err(serial_out, "setpicture: invalid arguments");
+            return false;
+        }
+    }
+
+    if (len == 0u) {
+        if (clear_if_empty) {
+            g_rec_pic_addr = g_rec_pic_len = 0u;
+            display_clear(g_rec_bg);
+            return true;
+        }
+        rec_out_err(serial_out, "setpicture: invalid address/filesize");
+        return false;
+    }
+    if (!exec_in_dram(addr, len)) {
+        rec_out_err(serial_out, "setpicture: invalid address/filesize");
+        return false;
+    }
+
+    const char *err = nullptr;
+    if (!img3_unwrap_data(&addr, &len, &err)) {
+        rec_out_err(serial_out, (err != nullptr) ? err : "setpicture: Img3 error");
+        return false;
+    }
+    if (!rec_draw_mem_picture(addr, len, g_rec_bg)) {
+        rec_out_err(serial_out, "setpicture: invalid iBootIm");
+        return false;
+    }
+
+    g_rec_pic_addr = addr;
+    g_rec_pic_len = len;
+    return true;
+}
+
 static bool rec_exec_single(char *line, bool serial_out)
 {
     char *argv[16];
@@ -1212,8 +1314,12 @@ static bool rec_exec_single(char *line, bool serial_out)
         }
         return true;
     }
-    if (eq_ci(cmd, "saveenv") || eq_ci(cmd, "bgcolor") || eq_ci(cmd, "setpicture"))
+    if (eq_ci(cmd, "saveenv"))
         return true;
+    if (eq_ci(cmd, "bgcolor"))
+        return rec_cmd_bgcolor(argc, argv, serial_out);
+    if (eq_ci(cmd, "setpicture"))
+        return rec_cmd_setpicture(argc, argv, serial_out);
     if (eq_ci(cmd, "clearenv")) {
         if (argc >= 2u && eq_ci(argv[1], "1")) {
             rec_env_init_defaults();
@@ -1261,7 +1367,7 @@ static bool rec_exec_single(char *line, bool serial_out)
     if (eq_ci(cmd, "help")) {
         if (serial_out)
             ser_puts("commands: getenv setenv printenv saveenv clearenv ticket devicetree "
-                     "ramdisk bootx memboot go fsboot reboot md echo help\r\n");
+                     "ramdisk bootx memboot go fsboot reboot bgcolor setpicture md echo help\r\n");
         return true;
     }
     if (eq_ci(cmd, "md") && argc >= 2u) {
@@ -1658,6 +1764,8 @@ bool recovery_boot()
         return usb_fatal_no_mem("error: not enough free DRAM buffers");
 
     init_usb_serial_id(true);
+    g_rec_bg = 0xff00'0000u;
+    g_rec_pic_addr = g_rec_pic_len = 0u;
     rec_env_init_defaults();
 
     io_set_color(0xffe5'e5e5u, 0xff00'0000u);
