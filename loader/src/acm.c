@@ -1509,7 +1509,7 @@ static void acm_tx_move(uint32_t n, char dir)
     if (!g_acm.echo || n == 0u)
         return;
     if (dir == 'D' && n == 1u) {
-        usb_serial_write("\b", 1u);
+        acm_write_all("\b", 1u);
         return;
     }
     char seq[16] = {'\x1b', '['}, rev[10];
@@ -1521,7 +1521,7 @@ static void acm_tx_move(uint32_t n, char dir)
     while (d > 0u)
         seq[pos++] = rev[--d];
     seq[pos++] = dir;
-    usb_serial_write(seq, pos);
+    acm_write_all(seq, pos);
 }
 
 static void acm_move_cursor(uint32_t target)
@@ -1538,9 +1538,9 @@ static void acm_redraw_tail(uint32_t start, bool clear_eol)
     if (!g_acm.echo)
         return;
     if (g_acm.line_len > start)
-        usb_serial_write(g_acm.line + start, g_acm.line_len - start);
+        acm_write_all(g_acm.line + start, g_acm.line_len - start);
     if (clear_eol)
-        usb_serial_write("\x1b[K", 3u);
+        acm_write_all("\x1b[K", 3u);
     if (g_acm.line_len > g_acm.line_pos)
         acm_tx_move(g_acm.line_len - g_acm.line_pos, 'D');
 }
@@ -1550,6 +1550,8 @@ static void acm_delete_span(uint32_t from, uint32_t to)
     if (from >= to || to > g_acm.line_len)
         return;
     acm_move_cursor(from);
+    if (!g_acm.shell_open || from >= to || to > g_acm.line_len)
+        return;
     memmove(g_acm.line + from, g_acm.line + to, g_acm.line_len - to);
     g_acm.line_len -= (to - from);
     acm_redraw_tail(from, true);
@@ -1562,8 +1564,8 @@ static void acm_replace_line(const char *s)
     g_acm.line_len = g_acm.line_pos = (uint32_t)strlen(g_acm.line);
     if (g_acm.echo) {
         if (g_acm.line_len > 0u)
-            usb_serial_write(g_acm.line, g_acm.line_len);
-        usb_serial_write("\x1b[K", 3u);
+            acm_write_all(g_acm.line, g_acm.line_len);
+        acm_write_all("\x1b[K", 3u);
     }
 }
 
