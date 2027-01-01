@@ -368,7 +368,11 @@ static void ib_emit_byte(ib_draw_state_t *st, uint8_t byte)
     if (b_alpha != 0xffu && b_alpha != 0u) {
         out_rgb = (((((out_rgb & 0x00ff'00ffu) * b_alpha) + 0x00ff'00ffu) >> 8) & 0x00ff'00ffu) |
                   (((((out_rgb & 0x0000'ff00u) * b_alpha) + 0x0000'ff00u) >> 8) & 0x0000'ff00u);
-        out_rgb += rgbvalue;
+        uint32_t ob = (out_rgb & 0xffu) + (rgbvalue & 0xffu);
+        uint32_t og = ((out_rgb >> 8) & 0xffu) + ((rgbvalue >> 8) & 0xffu);
+        uint32_t or_ = ((out_rgb >> 16) & 0xffu) + ((rgbvalue >> 16) & 0xffu);
+        out_rgb = (((or_ > 0xffu) ? 0xffu : or_) << 16) | (((og > 0xffu) ? 0xffu : og) << 8) |
+                  ((ob > 0xffu) ? 0xffu : ob);
     } else if (b_alpha == 0u) {
         out_rgb = rgbvalue;
     }
