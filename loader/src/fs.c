@@ -56,7 +56,7 @@ constexpr uint32_t BLHDR_CHECK_CHECKSUMS = 1u << 0;
 constexpr uint32_t JNL_MAX_BLKS = 2048u;
 constexpr uint32_t JNL_POOL_SIZE = 2u * 1024u * 1024u;
 constexpr uint32_t JNL_BLHDR_CAP = 8192u;
-constexpr uint32_t JNL_TMP_CAP = 16384u;
+constexpr uint32_t JNL_TMP_CAP = 65536u;
 
 constexpr uint32_t SYSCFG_MAX_SIZE = 0x4000u;
 constexpr uint32_t SYSCFG_HDR_SIZE = 24u;
