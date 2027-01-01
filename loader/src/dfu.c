@@ -1476,9 +1476,11 @@ static const char *rec_cb_get_cmd_result([[maybe_unused]] uint16_t cmd_id,
 static void rec_cb_bulk_rx_start([[maybe_unused]] void *ctx, uint32_t *out_addr, uint32_t *out_cap)
 {
     uint32_t addr = rec_env_u32("loadaddr", g_ctx.rx_base);
-    if (!exec_in_dram(addr, 4096u) || addr < g_ctx.rx_base ||
-        addr >= g_ctx.rx_base + g_ctx.rx_cap || (g_ctx.rx_base + g_ctx.rx_cap) - addr < 512u)
+    if ((addr & 63u) != 0u || !exec_in_dram(addr, 4096u) || addr < g_ctx.rx_base ||
+        addr >= g_ctx.rx_base + g_ctx.rx_cap || (g_ctx.rx_base + g_ctx.rx_cap) - addr < 512u) {
         addr = g_ctx.rx_base;
+        rec_env_set_hex("loadaddr", addr);
+    }
 
     g_ctx.total_rx = 0u;
     rec_env_set_hex("filesize", 0u);
