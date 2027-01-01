@@ -1163,10 +1163,12 @@ static void acm_exec_single(char *line)
             acm_err("invalid splash size");
             return;
         }
+        if (!display_draw_splash(acm_splash_read, &f, (uint32_t)f.size, bg, rot)) {
+            acm_err("invalid iBootIm");
+            return;
+        }
         g_acm.con_open = false;
         g_acm.screen_owned = true;
-        if (!display_draw_splash(acm_splash_read, &f, (uint32_t)f.size, bg, rot))
-            acm_err("invalid iBootIm");
     } else if (eq_ci(c, "con")) {
         if (argc == 1u) {
             acm_printf("console: %s\r\n", g_acm.con_open ? "open" : "closed");
