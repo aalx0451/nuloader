@@ -111,6 +111,9 @@ static uint32_t g_rec_pic_len;
 #endif
 static char g_serial_str[128];
 static char g_nonce_str[64];
+#ifndef NUDFU
+static bool g_ser_ignore_lf;
+#endif
 
 static inline uint32_t le32(const void *p)
 {
@@ -1503,13 +1506,19 @@ static void rec_cb_bulk_rx_done(uint32_t bytes, bool err_pkt, [[maybe_unused]] v
 static void rec_cb_serial_state([[maybe_unused]] bool active, [[maybe_unused]] void *ctx)
 {
     g_ctx.ser_len = 0u;
+    g_ser_ignore_lf = false;
 }
 
 static void rec_cb_serial_rx(const uint8_t *data, uint32_t len, [[maybe_unused]] void *ctx)
 {
     for (uint32_t i = 0u; i < len; i++) {
         uint8_t c = data[i];
+        bool was_ignore_lf = g_ser_ignore_lf;
+        g_ser_ignore_lf = false;
+        if (was_ignore_lf && c == '\n')
+            continue;
         if (c == '\r' || c == '\n') {
+            g_ser_ignore_lf = (c == '\r');
             ser_puts("\r\n");
             if (g_ctx.ser_len > 0u) {
                 g_ctx.ser_line[g_ctx.ser_len] = '\0';
@@ -1814,6 +1823,7 @@ bool recovery_boot()
     init_usb_serial_id(true);
     g_rec_bg = 0xff00'0000u;
     g_rec_pic_len = 0u;
+    g_ser_ignore_lf = false;
     rec_env_init_defaults();
 
     io_set_color(0xffe5'e5e5u, 0xff00'0000u);
