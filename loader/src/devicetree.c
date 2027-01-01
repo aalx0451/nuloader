@@ -53,12 +53,17 @@ static bool dt_parse_node_shallow(dt_tree_t *dt, uint32_t node_off, dt_node_info
     uint32_t cur = node_off + DT_NODE_HDR_LEN;
 
     for (uint32_t i = 0u; i < nprops; i++) {
-        if (dt->size >= DT_PROP_NAME_LEN && cur == dt->size - DT_PROP_NAME_LEN &&
-            dt->size <= dt->cap && dt->cap - dt->size >= 8u) {
+        if (i + 1u == nprops && nchildren == 0u && dt->size >= DT_PROP_NAME_LEN &&
+            cur == dt->size - DT_PROP_NAME_LEN) {
             // DeviceTree.bin omits the trailing 8 zero bytes of the final property (len=4, val=0)
-            memset_explicit(dt->buf + dt->size, 0, 8u);
-            wr32(dt->buf + dt->size, 4u);
-            dt->size += 8u;
+            if (dt->size <= dt->cap && dt->cap - dt->size >= 8u) {
+                memset_explicit(dt->buf + dt->size, 0, 8u);
+                wr32(dt->buf + dt->size, 4u);
+                dt->size += 8u;
+            } else {
+                cur += DT_PROP_NAME_LEN;
+                break;
+            }
         }
         if (cur > dt->size || dt->size - cur < DT_PROP_HDR_LEN)
             return false;
