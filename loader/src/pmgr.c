@@ -226,8 +226,7 @@ void pmgr_prepare_for_xnu(pmgr_xnu_info_t *info)
                 pmgr_rd(off2 + 8u) != K94_PERF_STATES[0][2]) {
                 if (pmgr_write_wait(PMGR_BASE + PMGR_PERF_STATE_CTL, 3u, PMGR_PERF_STATE_PENDING)) {
                     pmgr_write_perf_slot(2u, K94_PERF_STATES[0]);
-                    pmgr_write_wait(
-                        PMGR_BASE + PMGR_PERF_STATE_CTL, 2u, PMGR_PERF_STATE_PENDING);
+                    pmgr_write_wait(PMGR_BASE + PMGR_PERF_STATE_CTL, 2u, PMGR_PERF_STATE_PENDING);
                 }
             }
         }
