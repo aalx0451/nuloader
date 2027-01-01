@@ -565,10 +565,11 @@ memmove:
     bne     .Ltiny_bwd_move
     bx      lr
 .Ltiny_fwd_move:
-    ldrb    r3, [r1], #1
-    strb    r3, [r0], #1
+    mov     ip, r0
+1:  ldrb    r3, [r1], #1
+    strb    r3, [ip], #1
     subs    r2, r2, #1
-    bne     .Ltiny_fwd_move
+    bne     1b
     bx      lr
 
     .p2align 3
