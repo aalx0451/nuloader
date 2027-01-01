@@ -420,7 +420,7 @@ static void dt_patch_chosen(dt_tree_t *dt, uint32_t v_rotate_deg, uint32_t v_sca
 
     dt_prop_info_t nvram;
     if (dt_find_prop_in_node(dt, &chosen, "nvram-proxy-data", &nvram) &&
-        dt_prop_is_zero(dt, &nvram) && nvram.len >= 16u) {
+        dt_prop_is_zero(dt, &nvram) && nvram.len >= 16u && nvram.len <= 0x000f'ffffu) {
         uint8_t *hdr = dt->buf + nvram.prop_off + DT_PROP_HDR_LEN;
         uint16_t blocks = (uint16_t)(nvram.len / 16u);
         hdr[0] = 0x7fu;
