@@ -1267,10 +1267,8 @@ void usb_poll()
         return;
     }
 
-    if (gintsts & DWC_GINT_USBRST) {
+    if (gintsts & DWC_GINT_USBRST)
         otg_handle_bus_reset();
-        return;
-    }
 
     if (gintsts & DWC_GINT_ENUMDONE) {
         uint32_t enumspd = (otg_rd(USBOTG_REG_DSTS) & DWC_DSTS_ENUMSPD_MASK) >> 1;
