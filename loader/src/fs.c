@@ -206,6 +206,7 @@ static uint32_t g_yaftl_open_vbs;
 [[gnu::section(".noinit")]] static uint32_t g_ov_vpn[YAFTL_OV_CAP];
 [[gnu::section(".noinit")]] static uint32_t g_ov_age[YAFTL_OV_CAP];
 static uint32_t g_ov_cnt;
+static bool g_ov_overflow;
 
 static uint64_t g_lwvm_part_size;
 static uint32_t g_lwvm_chunk_bits = 26u;
@@ -1114,11 +1115,15 @@ static uint32_t yaftl_ov_find(uint32_t lpn)
 static void yaftl_ov_put(uint32_t lpn, uint32_t vpn, uint32_t age)
 {
     uint32_t s = yaftl_ov_find(lpn);
-    if (s >= YAFTL_OV_CAP)
+    if (s >= YAFTL_OV_CAP) {
+        g_ov_overflow = true;
         return;
+    }
     if (g_ov_lpn[s] == 0xffff'ffffu) {
-        if (g_ov_cnt >= (YAFTL_OV_CAP * 3u) / 4u)
+        if (g_ov_cnt >= (YAFTL_OV_CAP * 3u) / 4u) {
+            g_ov_overflow = true;
             return;
+        }
         g_ov_lpn[s] = lpn;
         g_ov_cnt++;
     } else if (age < g_ov_age[s]) {
@@ -1165,6 +1170,7 @@ static bool yaftl_open()
     memset_explicit(g_lpn_cache_lru, 0, (uint32_t)sizeof(g_lpn_cache_lru));
 
     g_ov_cnt = g_idx_lru_clock = g_lpn_lru_clock = 0u;
+    g_ov_overflow = false;
     g_yaftl_found_idx_pages = g_yaftl_open_vbs = 0u;
     g_data_aes_mode = -1;
 
@@ -1266,6 +1272,8 @@ static bool yaftl_open()
         }
     }
 
+    if (g_ov_overflow)
+        return false;
     return g_yaftl_found_idx_pages > 0u || g_ov_cnt > 0u;
 }
 
