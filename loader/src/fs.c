@@ -1999,27 +1999,89 @@ static bool hfs_read_fork_exact(const hfs_entry_t *fork, uint64_t off, uint32_t 
            (got == len);
 }
 
-static uint16_t hfs_fold_char(uint16_t ch)
+static bool hfs_is_ignorable(uint16_t ch)
 {
-    return (g_hfs_key_cmp == 0xcfu && ch >= 'A' && ch <= 'Z') ? (uint16_t)(ch + ('a' - 'A')) : ch;
+    return (ch >= 0x200cu && ch <= 0x200fu) || (ch >= 0x202au && ch <= 0x202eu) ||
+           (ch >= 0x206au && ch <= 0x206fu) || ch == 0xfeffu;
 }
 
-static uint16_t utf8_next_cp(const char *s, uint32_t len, uint32_t *idx)
+static uint16_t hfs_fold_char(uint16_t ch)
 {
-    uint32_t i = *idx;
-    uint8_t b0 = (uint8_t)s[i];
-    if ((b0 & 0xe0u) == 0xc0u && i + 1u < len) {
-        *idx = i + 2u;
-        return (uint16_t)(((uint32_t)(b0 & 0x1fu) << 6) | ((uint8_t)s[i + 1u] & 0x3fu));
+    if (g_hfs_key_cmp != 0xcfu)
+        return ch;
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 0x00c0u && ch <= 0x00d6u) ||
+        (ch >= 0x00d8u && ch <= 0x00deu) || (ch >= 0x0391u && ch <= 0x03a1u) ||
+        (ch >= 0x03a3u && ch <= 0x03abu) || (ch >= 0x0410u && ch <= 0x042fu)) {
+        return (uint16_t)(ch + 0x20u);
     }
-    if ((b0 & 0xf0u) == 0xe0u && i + 2u < len) {
-        *idx = i + 3u;
-        return (uint16_t)(((uint32_t)(b0 & 0x0fu) << 12) |
-                          ((uint32_t)((uint8_t)s[i + 1u] & 0x3fu) << 6) |
-                          ((uint8_t)s[i + 2u] & 0x3fu));
+    if (ch >= 0x0400u && ch <= 0x040fu)
+        return (uint16_t)(ch + 0x50u);
+    if ((ch >= 0x0100u && ch <= 0x012eu && (ch & 1u) == 0u) ||
+        (ch >= 0x0132u && ch <= 0x0136u && (ch & 1u) == 0u) ||
+        (ch >= 0x0139u && ch <= 0x0147u && (ch & 1u) == 1u) ||
+        (ch >= 0x014au && ch <= 0x0176u && (ch & 1u) == 0u) ||
+        (ch >= 0x0179u && ch <= 0x017du && (ch & 1u) == 1u)) {
+        return (uint16_t)(ch + 1u);
+    }
+    if (ch == 0x0178u)
+        return 0x00ffu;
+    return ch;
+}
+
+static bool utf8_next_u16(const char *s, uint32_t len, uint32_t *idx, uint16_t *pending_low, uint16_t *out)
+{
+    if (*pending_low != 0u) {
+        *out = *pending_low;
+        *pending_low = 0u;
+        return true;
+    }
+    uint32_t i = *idx;
+    if (i >= len)
+        return false;
+    uint8_t b0 = (uint8_t)s[i];
+    if (b0 < 0x80u) {
+        *idx = i + 1u;
+        *out = (uint16_t)b0;
+        return true;
+    }
+    if ((b0 & 0xe0u) == 0xc0u && i + 1u < len) {
+        uint8_t b1 = (uint8_t)s[i + 1u];
+        if ((b1 & 0xc0u) == 0x80u) {
+            uint32_t cp = ((uint32_t)(b0 & 0x1fu) << 6) | (b1 & 0x3fu);
+            if (cp >= 0x80u) {
+                *idx = i + 2u;
+                *out = (uint16_t)cp;
+                return true;
+            }
+        }
+    } else if ((b0 & 0xf0u) == 0xe0u && i + 2u < len) {
+        uint8_t b1 = (uint8_t)s[i + 1u], b2 = (uint8_t)s[i + 2u];
+        if ((b1 & 0xc0u) == 0x80u && (b2 & 0xc0u) == 0x80u) {
+            uint32_t cp =
+                ((uint32_t)(b0 & 0x0fu) << 12) | ((uint32_t)(b1 & 0x3fu) << 6) | (b2 & 0x3fu);
+            if (cp >= 0x800u && !(cp >= 0xd800u && cp <= 0xdfffu)) {
+                *idx = i + 3u;
+                *out = (uint16_t)cp;
+                return true;
+            }
+        }
+    } else if ((b0 & 0xf8u) == 0xf0u && i + 3u < len) {
+        uint8_t b1 = (uint8_t)s[i + 1u], b2 = (uint8_t)s[i + 2u], b3 = (uint8_t)s[i + 3u];
+        if ((b1 & 0xc0u) == 0x80u && (b2 & 0xc0u) == 0x80u && (b3 & 0xc0u) == 0x80u) {
+            uint32_t cp = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(b1 & 0x3fu) << 12) |
+                          ((uint32_t)(b2 & 0x3fu) << 6) | (b3 & 0x3fu);
+            if (cp >= 0x10000u && cp <= 0x10ffffu) {
+                cp -= 0x10000u;
+                *idx = i + 4u;
+                *out = (uint16_t)(0xd800u + (cp >> 10));
+                *pending_low = (uint16_t)(0xdc00u + (cp & 0x3ffu));
+                return true;
+            }
+        }
     }
     *idx = i + 1u;
-    return (uint16_t)b0;
+    *out = 0xfffdu;
+    return true;
 }
 
 static void utf16be_to_utf8(const uint8_t *src_be, uint32_t u16_len, char *dst, uint32_t cap)
@@ -2060,16 +2122,34 @@ static int hfs_cmp_cat_key(const uint8_t *kp, uint32_t klen, const void *ctx)
     if (6u + (uint32_t)k_nlen * 2u > klen)
         return -1;
     uint32_t ki = 0u, ti = 0u;
-    while (ki < k_nlen && ti < k->len) {
-        uint16_t kc = hfs_fold_char(be16(kp + 8u + ki * 2u));
-        uint16_t tc = hfs_fold_char(utf8_next_cp(k->name, k->len, &ti));
+    uint16_t pending_low = 0u;
+    for (;;) {
+        bool has_k = false, has_t = false;
+        uint16_t kc = 0u, tc = 0u;
+        while (ki < k_nlen) {
+            uint16_t raw = be16(kp + 8u + ki * 2u);
+            ki++;
+            if (g_hfs_key_cmp == 0xcfu && hfs_is_ignorable(raw))
+                continue;
+            kc = hfs_fold_char(raw);
+            has_k = true;
+            break;
+        }
+        while (utf8_next_u16(k->name, k->len, &ti, &pending_low, &tc)) {
+            if (g_hfs_key_cmp == 0xcfu && hfs_is_ignorable(tc))
+                continue;
+            tc = hfs_fold_char(tc);
+            has_t = true;
+            break;
+        }
+        if (!has_k || !has_t) {
+            if (!has_k && !has_t)
+                return 0;
+            return !has_k ? -1 : 1;
+        }
         if (kc != tc)
             return (kc < tc) ? -1 : 1;
-        ki++;
     }
-    if (ki == k_nlen && ti == k->len)
-        return 0;
-    return (ki == k_nlen) ? -1 : 1;
 }
 
 static bool hfs_decode_cat_rec(const uint8_t *rec, uint32_t rlen, hfs_entry_t *out)
