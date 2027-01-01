@@ -1329,6 +1329,11 @@ static void acm_exec_single(char *line)
             g_acm.raw_rx_done = false;
             g_acm.raw_rx_active = true;
             acm_printf("READY %u\r\n", n);
+            if (g_acm.ignore_next_lf) {
+                if (g_acm.rx_tail != g_acm.rx_head && g_acm_rx_ring[g_acm.rx_tail] == '\n')
+                    g_acm.rx_tail = (g_acm.rx_tail + 1u) % ACM_RX_RING_CAP;
+                g_acm.ignore_next_lf = false;
+            }
         } else
             acm_err("invalid writable DRAM range");
     } else if (eq_ci(c, "i2c"))
