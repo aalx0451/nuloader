@@ -154,8 +154,14 @@ static void menu_draw_bootargs_box(const char *bootargs)
     }
 }
 
-static void menu_draw_token(const char *tok, uint32_t row0, uint32_t col0, bool sel)
+static void menu_draw_token(const char *tok, uint32_t row0, uint32_t col0, bool sel, bool upper)
 {
+    char buf[2];
+    if (upper && tok[0] >= 'a' && tok[0] <= 'z' && tok[1] == '\0') {
+        buf[0] = (char)(tok[0] - ('a' - 'A'));
+        buf[1] = '\0';
+        tok = buf;
+    }
     menu_move(row0, col0);
     io_set_color(sel ? MENU_SEL_FG : MENU_UNSEL_FG, sel ? MENU_SEL_BG : MENU_UNSEL_BG);
     printf(" %s ", tok);
@@ -174,7 +180,7 @@ static bool key_step(bool pressed, uint32_t *held_ms)
 static void menu_edit_bootargs(boot_entry_t *entry)
 {
     static const char *const KB_ROWS[][14] = {
-        {"[Done]", "[Cancel]", "[Backspace]", "[Clear]", "[Space]"},
+        {"[Done]", "[Cancel]", "[Backspace]", "[Clear]", "[Space]", "[Shift]"},
         {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"},
         {"n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"},
         {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"},
@@ -212,7 +218,7 @@ static void menu_edit_bootargs(boot_entry_t *entry)
     strlcpy(backup, entry->bootargs, (uint32_t)sizeof(backup));
 
     uint32_t cur = 0u, prev_cur = 0u, up_ms = 0u, dn_ms = 0u;
-    bool full_redraw = true, text_redraw = false;
+    bool full_redraw = true, text_redraw = false, shift = false;
 
     btn_wait_release(BTN_POWER);
 
@@ -231,16 +237,20 @@ static void menu_edit_bootargs(boot_entry_t *entry)
                 menu_print_centered(3u, "Edit bootargs:", MENU_SCREEN_FG, MENU_SCREEN_BG);
                 menu_print_centered(4u, entry->title, MENU_SCREEN_FG, MENU_SCREEN_BG);
                 menu_draw_bootargs_box(entry->bootargs);
-                for (uint32_t i = 0u; i < token_cnt; i++)
-                    menu_draw_token(tok_text[i], tok_row[i], tok_col[i], i == cur);
+                for (uint32_t i = 0u; i < token_cnt; i++) {
+                    const char *label = (i == 5u && shift) ? "[SHIFT]" : tok_text[i];
+                    menu_draw_token(label, tok_row[i], tok_col[i], i == cur, shift);
+                }
                 prev_cur = cur;
                 menu_print_centered(
                     footer_row, "Vol+/Vol-: move   Power: select", MENU_SCREEN_FG, MENU_SCREEN_BG);
             } else {
                 if (prev_cur != cur) {
-                    menu_draw_token(
-                        tok_text[prev_cur], tok_row[prev_cur], tok_col[prev_cur], false);
-                    menu_draw_token(tok_text[cur], tok_row[cur], tok_col[cur], true);
+                    const char *prev_lbl =
+                        (prev_cur == 5u && shift) ? "[SHIFT]" : tok_text[prev_cur];
+                    const char *cur_lbl = (cur == 5u && shift) ? "[SHIFT]" : tok_text[cur];
+                    menu_draw_token(prev_lbl, tok_row[prev_cur], tok_col[prev_cur], false, shift);
+                    menu_draw_token(cur_lbl, tok_row[cur], tok_col[cur], true, shift);
                     prev_cur = cur;
                 }
                 if (text_redraw) {
@@ -285,8 +295,18 @@ static void menu_edit_bootargs(boot_entry_t *entry)
                 size_t l = strlen(entry->bootargs);
                 if (l > 0u && entry->bootargs[l - 1u] != ' ' && l + 1u < sizeof(entry->bootargs))
                     strlcat(entry->bootargs, " ", (uint32_t)sizeof(entry->bootargs));
+            } else if (cur == 5u) {
+                shift = !shift;
+                full_redraw = true;
             } else {
-                strlcat(entry->bootargs, tok_text[cur], (uint32_t)sizeof(entry->bootargs));
+                const char *tok = tok_text[cur];
+                char up[2];
+                if (shift && tok[0] >= 'a' && tok[0] <= 'z' && tok[1] == '\0') {
+                    up[0] = (char)(tok[0] - ('a' - 'A'));
+                    up[1] = '\0';
+                    tok = up;
+                }
+                strlcat(entry->bootargs, tok, (uint32_t)sizeof(entry->bootargs));
             }
             text_redraw = true;
         }
