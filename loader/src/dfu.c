@@ -634,7 +634,7 @@ static void dfu_cb_dnload_start(uint32_t len,
         log_err("dfu packet > 2048 bytes");
         return;
     }
-    if (g_ctx.total_rx + len > g_ctx.rx_cap) {
+    if (len > g_ctx.rx_cap || g_ctx.total_rx > g_ctx.rx_cap - len) {
         g_ctx.dfu_status = *err_code = DFU_ERR_ADDRESS;
         g_ctx.dfu_state = DFU_ST_ERROR;
         *ok = false;
@@ -1464,7 +1464,8 @@ static const char *rec_cb_get_cmd_result([[maybe_unused]] uint16_t cmd_id,
 static void rec_cb_bulk_rx_start([[maybe_unused]] void *ctx, uint32_t *out_addr, uint32_t *out_cap)
 {
     uint32_t addr = rec_env_u32("loadaddr", g_ctx.rx_base);
-    if (!exec_in_dram(addr, 4096u) || addr < g_ctx.rx_base || addr >= g_ctx.rx_base + g_ctx.rx_cap)
+    if (!exec_in_dram(addr, 4096u) || addr < g_ctx.rx_base ||
+        addr >= g_ctx.rx_base + g_ctx.rx_cap || (g_ctx.rx_base + g_ctx.rx_cap) - addr < 512u)
         addr = g_ctx.rx_base;
 
     g_ctx.total_rx = 0u;
