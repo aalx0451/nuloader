@@ -774,7 +774,7 @@ static const char *rec_env_get(const char *name)
     return (s != nullptr) ? s->val : nullptr;
 }
 
-static void rec_env_set(const char *name, const char *val)
+static bool rec_env_set(const char *name, const char *val)
 {
     env_slot_t *s = env_find(name);
     if (s == nullptr) {
@@ -787,8 +787,17 @@ static void rec_env_set(const char *name, const char *val)
             }
         }
     }
-    if (s != nullptr)
-        strlcpy(s->val, (val != nullptr) ? val : "", ENV_VAL_LEN);
+    if (s == nullptr)
+        return false;
+    const char *src = (val != nullptr) ? val : "";
+    if (src < s->val || src >= s->val + ENV_VAL_LEN) {
+        strlcpy(s->val, src, ENV_VAL_LEN);
+    } else if (src != s->val) {
+        size_t n = strnlen(src, ENV_VAL_LEN - 1u);
+        memmove(s->val, src, n);
+        s->val[n] = '\0';
+    }
+    return true;
 }
 
 static void rec_env_set_hex(const char *name, uint32_t val)
@@ -1301,7 +1310,10 @@ static bool rec_exec_single(char *line, bool serial_out)
                     strlcat(val, " ", (uint32_t)sizeof(val));
                 strlcat(val, argv[i], (uint32_t)sizeof(val));
             }
-            rec_env_set(argv[1], val);
+            if (!rec_env_set(argv[1], val)) {
+                rec_out_err(serial_out, "setenv: environment full");
+                return false;
+            }
         }
         return true;
     }
