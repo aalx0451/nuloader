@@ -386,7 +386,7 @@ static void otg_kick_ep1_tx()
         g_usb.ep1_tx_need_zlp = false;
         g_usb.ep1_tx_busy = true;
         otg_wr(USBOTG_REG_DIEPDMA(1u), (uint32_t)(uintptr_t)g_usb.ep1_tx_buf);
-        otg_wr(USBOTG_REG_DIEPTSIZ(1u), (1u << 29) | (1u << 19) | 0u);
+        otg_wr(USBOTG_REG_DIEPTSIZ(1u), (1u << 19) | 0u);
         otg_set(USBOTG_REG_DIEPCTL(1u), DWC_DEPCTL_EPENA | DWC_DEPCTL_CNAK);
         return;
     }
@@ -402,7 +402,7 @@ static void otg_kick_ep1_tx()
     g_usb.ep1_tx_busy = true;
     mmu_dcache_clean_invalidate_range(g_usb.ep1_tx_buf, (n + 63u) & ~63u);
     otg_wr(USBOTG_REG_DIEPDMA(1u), (uint32_t)(uintptr_t)g_usb.ep1_tx_buf);
-    otg_wr(USBOTG_REG_DIEPTSIZ(1u), (1u << 29) | (1u << 19) | n);
+    otg_wr(USBOTG_REG_DIEPTSIZ(1u), (1u << 19) | n);
     otg_set(USBOTG_REG_DIEPCTL(1u), DWC_DEPCTL_EPENA | DWC_DEPCTL_CNAK);
 }
 
