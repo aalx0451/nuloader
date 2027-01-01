@@ -47,6 +47,7 @@ constexpr uint32_t POWER_HOLD_REBOOT_MS = 600u;
 constexpr uint32_t ENV_CAP = 24u;
 constexpr uint32_t ENV_NAME_LEN = 32u;
 constexpr uint32_t ENV_VAL_LEN = 256u;
+constexpr uint32_t REC_PIC_MAX_SIZE = 0x0010'0000u;
 
 static constexpr char REC_BANNER[] =
     "\x1b[1;36mnuloader recovery\x1b[0m  \x1b[90m(Power: exit, Hold Power: reboot)\x1b[0m\n";
@@ -103,7 +104,7 @@ static checkm8_guard_t g_cm8;
 #ifndef NUDFU
 static macho_image_t g_pending_img;
 static uint32_t g_rec_bg;
-static uint32_t g_rec_pic_addr;
+static uint32_t g_rec_pic_buf;
 static uint32_t g_rec_pic_len;
 [[gnu::section(".noinit")]] static env_slot_t g_env[ENV_CAP];
 [[gnu::section(".noinit")]] static uint8_t g_lzss_win[4096u + 17u];
@@ -357,8 +358,7 @@ static bool img3_unwrap_data(uint32_t *in_out_addr, uint32_t *in_out_len, const 
             uint32_t w0 = le32(p + data_off), w1 = le32(p + data_off + 4u);
             plain = (w0 == 0xe59f'f018u && w1 == 0xe59f'f018u) ||
                     (w0 == 0xf10c'01c0u && w1 == 0xe3a0'0000u) || w0 == 0xfeed'faceu ||
-                    be32(p + data_off) == 0x636f'6d70u ||
-                    !memcmp(p + data_off, "iBootIm", 8u);
+                    be32(p + data_off) == 0x636f'6d70u || !memcmp(p + data_off, "iBootIm", 8u);
         }
         if (!plain) {
             *out_err = "encrypted Img3 (KBAG)";
@@ -962,15 +962,21 @@ static bool rec_load_stage_buf(uint32_t argc,
     uint32_t len = rec_env_u32("filesize", 0u);
     if (argc == 2u) {
         uint32_t v = 0u;
-        if (!parse_u32(argv[1], &v))
+        if (!parse_u32(argv[1], &v)) {
+            rec_out_err(serial_out,
+                        is_dt ? "devicetree: invalid argument" : "ramdisk: invalid argument");
             return false;
+        }
         if (v >= 0x8000'0000u)
             addr = v;
         else
             len = v;
     } else if (argc >= 3u) {
-        if (!parse_u32(argv[1], &len) || !parse_u32(argv[2], &addr))
+        if (!parse_u32(argv[1], &addr) || !parse_u32(argv[2], &len)) {
+            rec_out_err(serial_out,
+                        is_dt ? "devicetree: invalid arguments" : "ramdisk: invalid arguments");
             return false;
+        }
     }
 
     if (len == 0u || !exec_in_dram(addr, len)) {
@@ -1033,8 +1039,10 @@ static bool rec_cmd_bootx(uint32_t argc, char *const argv[], bool serial_out)
 {
     uint32_t addr = rec_env_u32("loadaddr", g_ctx.rx_base);
     uint32_t len = rec_env_u32("filesize", 0u);
-    if (argc >= 2u && !parse_u32(argv[1], &addr))
+    if (argc >= 2u && !parse_u32(argv[1], &addr)) {
+        rec_out_err(serial_out, "bootx: invalid address");
         return false;
+    }
     if (len == 0u || !exec_in_dram(addr, len)) {
         rec_out_err(serial_out, "bootx: invalid address/filesize");
         return false;
@@ -1046,10 +1054,22 @@ static bool rec_cmd_memboot(uint32_t argc, char *const argv[], bool serial_out)
 {
     uint32_t addr = rec_env_u32("loadaddr", g_ctx.rx_base);
     uint32_t len = rec_env_u32("filesize", 0u);
-    if (argc >= 2u && !parse_u32(argv[1], &len))
-        return false;
-    if (argc >= 3u && !parse_u32(argv[2], &addr))
-        return false;
+    if (argc == 2u) {
+        uint32_t v = 0u;
+        if (!parse_u32(argv[1], &v)) {
+            rec_out_err(serial_out, "memboot: invalid argument");
+            return false;
+        }
+        if (v >= 0x8000'0000u)
+            addr = v;
+        else
+            len = v;
+    } else if (argc >= 3u) {
+        if (!parse_u32(argv[1], &addr) || !parse_u32(argv[2], &len)) {
+            rec_out_err(serial_out, "memboot: invalid arguments");
+            return false;
+        }
+    }
     if (len == 0u || !exec_in_dram(addr, len)) {
         rec_out_err(serial_out, "memboot: invalid address/filesize");
         return false;
@@ -1073,6 +1093,11 @@ static bool rec_cmd_memboot(uint32_t argc, char *const argv[], bool serial_out)
                 return false;
             }
             memcpy((void *)(uintptr_t)g_ctx.dt_buf, (const void *)(uintptr_t)sub_addr, sub_len);
+            dt_tree_t dt;
+            if (!dt_init(&dt, (void *)(uintptr_t)g_ctx.dt_buf, sub_len, g_ctx.dt_cap)) {
+                rec_out_err(serial_out, "memboot: invalid devicetree");
+                return false;
+            }
             g_ctx.dt_size = sub_len;
         } else if (itype == 'rdsk') {
             if (!img3_unwrap_data(&sub_addr, &sub_len, &err) || sub_len > g_ctx.rd_cap) {
@@ -1102,8 +1127,10 @@ static bool rec_cmd_go(uint32_t argc, char *const argv[], bool serial_out)
 {
     uint32_t addr = rec_env_u32("loadaddr", g_ctx.rx_base);
     uint32_t len = rec_env_u32("filesize", 0u);
-    if (argc >= 2u && !parse_u32(argv[1], &addr))
+    if (argc >= 2u && !parse_u32(argv[1], &addr)) {
+        rec_out_err(serial_out, "go: invalid address");
         return false;
+    }
     if (len == 0u || !exec_in_dram(addr, len)) {
         rec_out_err(serial_out, "go: invalid address/filesize");
         return false;
@@ -1164,10 +1191,10 @@ static bool rec_cmd_bgcolor(uint32_t argc, char *const argv[], bool serial_out)
     }
 
     g_rec_bg = 0xff00'0000u | (r << 16) | (g << 8) | b;
-    if (g_rec_pic_len > 0u && rec_draw_mem_picture(g_rec_pic_addr, g_rec_pic_len, g_rec_bg))
+    if (g_rec_pic_len > 0u && rec_draw_mem_picture(g_rec_pic_buf, g_rec_pic_len, g_rec_bg))
         return true;
 
-    g_rec_pic_addr = g_rec_pic_len = 0u;
+    g_rec_pic_len = 0u;
     display_clear(g_rec_bg);
     return true;
 }
@@ -1176,36 +1203,25 @@ static bool rec_cmd_setpicture(uint32_t argc, char *const argv[], bool serial_ou
 {
     uint32_t addr = rec_env_u32("loadaddr", g_ctx.rx_base);
     uint32_t len = rec_env_u32("filesize", 0u);
-    bool clear_if_empty = (argc == 1u);
+    uint32_t opt = 0u;
 
-    if (argc == 2u) {
-        uint32_t v = 0u;
-        if (!parse_u32(argv[1], &v)) {
-            rec_out_err(serial_out, "setpicture: invalid argument");
-            return false;
-        }
-        if (v >= 0x8000'0000u)
-            addr = v;
-        else if (v == 0u)
-            clear_if_empty = true;
-    } else if (argc >= 3u) {
-        if (!parse_u32(argv[1], &len) || !parse_u32(argv[2], &addr)) {
-            rec_out_err(serial_out, "setpicture: invalid arguments");
-            return false;
-        }
-    }
-
-    if (len == 0u) {
-        if (clear_if_empty) {
-            g_rec_pic_addr = g_rec_pic_len = 0u;
-            display_clear(g_rec_bg);
-            return true;
-        }
-        rec_out_err(serial_out, "setpicture: invalid address/filesize");
+    if (argc >= 2u && !parse_u32(argv[1], &opt)) {
+        rec_out_err(serial_out, "setpicture: invalid optbitmask");
         return false;
     }
-    if (!exec_in_dram(addr, len)) {
-        rec_out_err(serial_out, "setpicture: invalid address/filesize");
+    if (argc >= 3u && !parse_u32(argv[2], &addr)) {
+        rec_out_err(serial_out, "setpicture: invalid address");
+        return false;
+    }
+    if (argc >= 4u && !parse_u32(argv[3], &len)) {
+        rec_out_err(serial_out, "setpicture: invalid size");
+        return false;
+    }
+
+    if (len == 0u || len > REC_PIC_MAX_SIZE || !exec_in_dram(addr, len)) {
+        rec_out_err(serial_out,
+                    (len > REC_PIC_MAX_SIZE) ? "setpicture: picture too large"
+                                             : "setpicture: invalid address/filesize");
         return false;
     }
 
@@ -1214,13 +1230,19 @@ static bool rec_cmd_setpicture(uint32_t argc, char *const argv[], bool serial_ou
         rec_out_err(serial_out, (err != nullptr) ? err : "setpicture: Img3 error");
         return false;
     }
-    if (!rec_draw_mem_picture(addr, len, g_rec_bg)) {
+    if (len < 64u || memcmp((const void *)(uintptr_t)addr, "iBootIm", 8u) != 0) {
         rec_out_err(serial_out, "setpicture: invalid iBootIm");
         return false;
     }
 
-    g_rec_pic_addr = addr;
+    memmove((void *)(uintptr_t)g_rec_pic_buf, (const void *)(uintptr_t)addr, len);
     g_rec_pic_len = len;
+
+    if ((opt & 1u) != 0u && !rec_draw_mem_picture(g_rec_pic_buf, g_rec_pic_len, g_rec_bg)) {
+        g_rec_pic_len = 0u;
+        rec_out_err(serial_out, "setpicture: invalid iBootIm");
+        return false;
+    }
     return true;
 }
 
@@ -1366,8 +1388,9 @@ static bool rec_exec_single(char *line, bool serial_out)
     }
     if (eq_ci(cmd, "help")) {
         if (serial_out)
-            ser_puts("commands: getenv setenv printenv saveenv clearenv ticket devicetree "
-                     "ramdisk bootx memboot go fsboot reboot bgcolor setpicture md echo help\r\n");
+            ser_puts(
+                "commands: getenv setenv printenv saveenv clearenv ticket devicetree "
+                "ramdisk bootx memboot go fsboot reboot reset bgcolor setpicture md echo help\r\n");
         return true;
     }
     if (eq_ci(cmd, "md") && argc >= 2u) {
@@ -1408,8 +1431,12 @@ static bool rec_exec_line(const char *raw, bool serial_out)
     bool ok = true;
     for (char *cur = buf; cur != nullptr && *cur != '\0';) {
         char *semi = cur;
-        while (*semi != '\0' && *semi != ';')
+        bool in_quote = false;
+        while (*semi != '\0' && (in_quote || *semi != ';')) {
+            if (*semi == '"')
+                in_quote = !in_quote;
             semi++;
+        }
         if (*semi == ';')
             *semi++ = '\0';
         else
@@ -1681,7 +1708,7 @@ static bool usb_fatal_no_mem(const char *msg)
 #ifndef NUDFU
 static void pick_first_region(const uint32_t *sizes,
                               size_t n,
-                              uint32_t avoid[3][2],
+                              uint32_t avoid[4][2],
                               uint32_t *ac,
                               uint32_t *out_addr,
                               uint32_t *out_cap)
@@ -1752,20 +1779,27 @@ bool recovery_boot()
     static constexpr uint32_t WORK_SIZES[] = {48u << 20, 32u << 20, 16u << 20};
     static constexpr uint32_t RD_SIZES[] = {64u << 20, 32u << 20, 16u << 20};
 
-    uint32_t avoid[3][2] = {}, ac = 0u;
+    uint32_t avoid[4][2] = {}, ac = 0u;
     pick_first_region(LOAD_SIZES, countof(LOAD_SIZES), avoid, &ac, &g_ctx.rx_base, &g_ctx.rx_cap);
     pick_first_region(
         WORK_SIZES, countof(WORK_SIZES), avoid, &ac, &g_ctx.work_buf, &g_ctx.work_cap);
     pick_first_region(RD_SIZES, countof(RD_SIZES), avoid, &ac, &g_ctx.rd_buf, &g_ctx.rd_cap);
-    if (pick_region(2u << 20, avoid, ac, DRAM_LOW_RESERVED_END, &g_ctx.dt_buf))
+    if (pick_region(2u << 20, avoid, ac, DRAM_LOW_RESERVED_END, &g_ctx.dt_buf)) {
         g_ctx.dt_cap = 2u << 20;
+        avoid[ac][0] = g_ctx.dt_buf;
+        avoid[ac][1] = g_ctx.dt_cap;
+        ac++;
+    }
+    g_rec_pic_buf = 0u;
+    (void)pick_region(REC_PIC_MAX_SIZE, avoid, ac, DRAM_LOW_RESERVED_END, &g_rec_pic_buf);
 
-    if (g_ctx.rx_cap == 0u || g_ctx.work_cap == 0u || g_ctx.rd_cap == 0u || g_ctx.dt_cap == 0u)
+    if (g_ctx.rx_cap == 0u || g_ctx.work_cap == 0u || g_ctx.rd_cap == 0u || g_ctx.dt_cap == 0u ||
+        g_rec_pic_buf == 0u)
         return usb_fatal_no_mem("error: not enough free DRAM buffers");
 
     init_usb_serial_id(true);
     g_rec_bg = 0xff00'0000u;
-    g_rec_pic_addr = g_rec_pic_len = 0u;
+    g_rec_pic_len = 0u;
     rec_env_init_defaults();
 
     io_set_color(0xffe5'e5e5u, 0xff00'0000u);

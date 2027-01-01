@@ -456,8 +456,6 @@ bool display_draw_splash(display_read_fn_t read_fn,
     }
 
     uint32_t bg_rgb = bg & 0x00ff'ffffu;
-    if (bg_rgb == 0x00ff'ffffu)
-        bg_rgb = 0u;
     uint32_t bg_alpha = bg & 0xff00'0000u;
 
     display_clear(bg_alpha | bg_rgb);
