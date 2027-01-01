@@ -19,16 +19,16 @@ $TARGET:Q: $DEPS
 	$LDID -S$target.plist $target
 
 compile_flags.txt:Q: mkfile
-    printf "%s\n" $CFLAGS | tee $target
+	printf "%s\n" $CFLAGS | tee "$target"
 
 clean:VQ:
-    rm -rf $TARGET compile_flags.txt
+	rm -rf "$TARGET" compile_flags.txt
 
 install:VQ: $TARGET
-    printf "\tINSTALL\t%s\n" $prereq
-    install -d -m 755 $DESTDIR$PREFIX$BINDIR
-    install -m 755 $prereq $DESTDIR$PREFIX$BINDIR
+	printf "\tINSTALL\t%s\n" "$prereq"
+	install -d -m 755 "$DESTDIR$PREFIX$BINDIR"
+	install -m 755 "$prereq" "$DESTDIR$PREFIX$BINDIR"
 
 uninstall:VQ:
-    printf "\tUNINSTALL\n"
-    rm -rf $DESTDIR$PREFIX$BINDIR/$TARGET
+	printf "\tUNINSTALL\n"
+	rm -rf "$DESTDIR$PREFIX$BINDIR/$TARGET"
