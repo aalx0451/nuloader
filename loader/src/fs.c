@@ -1550,30 +1550,53 @@ static bool jnl_ring_read(uint64_t jnl_base_off,
     return true;
 }
 
-static bool jnl_put_block(uint64_t off, uint32_t size, const uint8_t *data)
+static bool jnl_stage_block(uint64_t off, uint32_t size, const uint8_t *data)
 {
-    for (uint32_t i = 0u; i < g_jnl_blk_cnt; i++) {
-        if (g_jnl_blks[i].off == off && g_jnl_blks[i].size == size) {
-            uint32_t poff = g_jnl_blks[i].pool_off;
-            memcpy(g_jnl_pool + poff, data, size);
-            for (uint32_t j = i; j + 1u < g_jnl_blk_cnt; j++)
-                g_jnl_blks[j] = g_jnl_blks[j + 1u];
-            g_jnl_blks[g_jnl_blk_cnt - 1u] =
-                (jnl_blk_t){.off = off, .size = size, .pool_off = poff};
-            return true;
-        }
-    }
     if (g_jnl_blk_cnt >= JNL_MAX_BLKS || size > JNL_POOL_SIZE - g_jnl_pool_used)
         return false;
     uint32_t poff = g_jnl_pool_used;
     memcpy(g_jnl_pool + poff, data, size);
     g_jnl_pool_used += size;
     g_jnl_blks[g_jnl_blk_cnt++] = (jnl_blk_t){.off = off, .size = size, .pool_off = poff};
-    if (off < g_jnl_min_off)
-        g_jnl_min_off = off;
-    if (off + size > g_jnl_max_end)
-        g_jnl_max_end = off + size;
     return true;
+}
+
+static void jnl_commit_staged(uint32_t saved_blk_cnt, uint32_t saved_pool_used)
+{
+    uint32_t total_cnt = g_jnl_blk_cnt;
+    uint32_t committed_cnt = saved_blk_cnt;
+    uint32_t write_off = saved_pool_used;
+
+    for (uint32_t k = saved_blk_cnt; k < total_cnt; k++) {
+        jnl_blk_t s = g_jnl_blks[k];
+        bool merged = false;
+        for (uint32_t i = 0u; i < committed_cnt; i++) {
+            if (g_jnl_blks[i].off == s.off && g_jnl_blks[i].size == s.size) {
+                uint32_t bpoff = g_jnl_blks[i].pool_off;
+                memcpy(g_jnl_pool + bpoff, g_jnl_pool + s.pool_off, s.size);
+                for (uint32_t j = i; j + 1u < committed_cnt; j++)
+                    g_jnl_blks[j] = g_jnl_blks[j + 1u];
+                g_jnl_blks[committed_cnt - 1u] =
+                    (jnl_blk_t){.off = s.off, .size = s.size, .pool_off = bpoff};
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            if (write_off != s.pool_off)
+                memmove(g_jnl_pool + write_off, g_jnl_pool + s.pool_off, s.size);
+            g_jnl_blks[committed_cnt++] =
+                (jnl_blk_t){.off = s.off, .size = s.size, .pool_off = write_off};
+            write_off += s.size;
+        }
+        if (s.off < g_jnl_min_off)
+            g_jnl_min_off = s.off;
+        if (s.off + s.size > g_jnl_max_end)
+            g_jnl_max_end = s.off + s.size;
+    }
+
+    g_jnl_blk_cnt = committed_cnt;
+    g_jnl_pool_used = write_off;
 }
 
 static void hfs_replay_journal(const uint8_t vh[512])
@@ -1698,17 +1721,18 @@ static void hfs_replay_journal(const uint8_t vh[512])
 
             if (!jnl_ring_read(jnl_off, jh_size, jhdr_size, &apply_cur, bsize, g_jnl_tmp_blk) ||
                 (bnum != 0xffff'ffff'ffff'ffffull && bsize > 0u &&
-                 !jnl_put_block(bnum * (uint64_t)jhdr_size, bsize, g_jnl_tmp_blk))) {
+                 !jnl_stage_block(bnum * (uint64_t)jhdr_size, bsize, g_jnl_tmp_blk))) {
                 valid = false;
                 break;
             }
         }
         if (!valid) {
-            // Roll back partial transaction so metadata stays consistent.
+            // Roll back staged transaction; committed entries and bounds were never mutated.
             g_jnl_blk_cnt = saved_blk_cnt;
             g_jnl_pool_used = saved_pool_used;
             break;
         }
+        jnl_commit_staged(saved_blk_cnt, saved_pool_used);
 
         cur = probe_cur;
         remaining -= data_bytes;
