@@ -1584,30 +1584,43 @@ static void handle_pending_recovery_actions()
         char bootx_args[256];
         const char *env_ba = rec_env_get("boot-args");
         strlcpy(bootx_args, (env_ba != nullptr) ? env_ba : "", (uint32_t)sizeof(bootx_args));
+        bool args_ok = true;
         if (g_ctx.rd_size > 0u && strstr(bootx_args, "nand-enable-reformat") == nullptr) {
-            if (bootx_args[0] != '\0')
-                strlcat(bootx_args, " ", (uint32_t)sizeof(bootx_args));
-            strlcat(bootx_args, "nand-enable-reformat=1 -progress", (uint32_t)sizeof(bootx_args));
+            static constexpr char REFORMAT_ARG[] = "nand-enable-reformat=1 -progress";
+            size_t cur_len = strlen(bootx_args);
+            size_t need = ((cur_len > 0u) ? 1u : 0u) + (sizeof(REFORMAT_ARG) - 1u);
+            if (cur_len >= sizeof(bootx_args) || need >= sizeof(bootx_args) - cur_len) {
+                args_ok = false;
+            } else {
+                if (cur_len > 0u)
+                    strlcat(bootx_args, " ", (uint32_t)sizeof(bootx_args));
+                strlcat(bootx_args, REFORMAT_ARG, (uint32_t)sizeof(bootx_args));
+            }
         }
 
-        io_set_color(0xffe5'e5e5u, 0xff00'0000u);
-        io_clear();
+        if (!args_ok) {
+            puts(REC_BANNER);
+            log_err("bootx: boot-args too long for ramdisk flags");
+        } else {
+            io_set_color(0xffe5'e5e5u, 0xff00'0000u);
+            io_clear();
 
-        const char *err = nullptr;
-        const void *rd = (g_ctx.rd_size > 0u) ? (const void *)(uintptr_t)g_ctx.rd_buf : nullptr;
-        const uint8_t *th = g_ctx.has_ticket_hash ? g_ctx.ticket_hash : nullptr;
-        boot_xnu_mem(&g_pending_img,
-                     (const void *)(uintptr_t)g_ctx.dt_buf,
-                     g_ctx.dt_size,
-                     rd,
-                     g_ctx.rd_size,
-                     bootx_args,
-                     th,
-                     false,
-                     false,
-                     &err);
-        puts(REC_BANNER);
-        log_err((err != nullptr) ? err : "bootx failed");
+            const char *err = nullptr;
+            const void *rd = (g_ctx.rd_size > 0u) ? (const void *)(uintptr_t)g_ctx.rd_buf : nullptr;
+            const uint8_t *th = g_ctx.has_ticket_hash ? g_ctx.ticket_hash : nullptr;
+            boot_xnu_mem(&g_pending_img,
+                         (const void *)(uintptr_t)g_ctx.dt_buf,
+                         g_ctx.dt_size,
+                         rd,
+                         g_ctx.rd_size,
+                         bootx_args,
+                         th,
+                         false,
+                         false,
+                         &err);
+            puts(REC_BANNER);
+            log_err((err != nullptr) ? err : "bootx failed");
+        }
     }
 
     if (g_ctx.pending_fsboot) {
