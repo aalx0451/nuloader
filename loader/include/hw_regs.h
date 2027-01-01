@@ -181,8 +181,14 @@ constexpr uint8_t PMU_REG_BL_LSB = 0xd1u;
 constexpr uint8_t PMU_REG_BL_EN = 0xd2u;
 constexpr uint8_t PMU_REG_BL_CFG = 0xd3u;
 
+// DRAM & Reserved Memory
+constexpr uint32_t DRAM_BASE = 0x8000'0000u;
+constexpr uint32_t DRAM_END = 0xa000'0000u;
+constexpr uint32_t PRAM_SIZE = 0x4000u;
+
 // VRAM & Display
 constexpr uintptr_t VRAM_BASE = 0x9f6f'c000u;
+constexpr uint32_t RESERVED_TOP_SIZE = DRAM_END - (uint32_t)VRAM_BASE;
 constexpr uint32_t DISPLAY_WIDTH = 1024u;
 constexpr uint32_t DISPLAY_HEIGHT = 768u;
 constexpr uint32_t DISPLAY_STRIDE = DISPLAY_WIDTH * 4u;

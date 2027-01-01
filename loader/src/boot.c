@@ -17,10 +17,6 @@
 constexpr uint32_t MAX_IMAGE_SIZE = 64u * 1024u * 1024u;
 constexpr uint32_t MAX_DT_SIZE = 2u * 1024u * 1024u;
 constexpr uint32_t READ_CHUNK_SIZE = 256u * 1024u;
-constexpr uint32_t DRAM_BASE = 0x8000'0000u;
-constexpr uint32_t DRAM_END = 0xa000'0000u;
-constexpr uint32_t PRAM_SIZE = 0x4000u;
-constexpr uint32_t RESERVED_TOP_SIZE = DRAM_END - (uint32_t)VRAM_BASE;
 
 constexpr uint16_t XNU_BOOT_ARGS_REV = 1u;
 constexpr uint16_t XNU_BOOT_ARGS_VER = 0x12u;

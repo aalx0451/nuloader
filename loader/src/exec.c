@@ -5,9 +5,6 @@
 #include <stddef.h>
 #include <string.h>
 
-constexpr uint32_t DRAM_BASE = 0x8000'0000u;
-constexpr uint32_t DRAM_END = 0xa000'0000u;
-constexpr uint32_t VRAM_SIZE = DISPLAY_STRIDE * DISPLAY_HEIGHT;
 constexpr uint32_t TRAMP_PARAMS_OFF = 512u;
 
 extern const uint8_t boot_trampoline[];
@@ -40,7 +37,7 @@ static bool exec_addr_is_safe(uint32_t addr,
     auto self_s = (uint32_t)exec_self_start();
     auto self_sz = (uint32_t)(exec_self_end() - exec_self_start());
     return exec_in_dram(addr, size) && !exec_ranges_overlap(addr, size, self_s, self_sz) &&
-           !exec_ranges_overlap(addr, size, (uint32_t)VRAM_BASE, VRAM_SIZE) &&
+           !exec_ranges_overlap(addr, size, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE) &&
            !exec_ranges_overlap(addr, size, avoid_a, avoid_a_size) &&
            !exec_ranges_overlap(addr, size, avoid_b, avoid_b_size);
 }

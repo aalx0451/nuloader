@@ -25,9 +25,6 @@ constexpr uint32_t ACM_HIST_CAP = 8u;
 constexpr uint32_t ACM_TX_WAIT_US = 500'000u;
 constexpr uint32_t ACM_MAX_DUMP = 64u * 1024u;
 constexpr uint32_t ACM_MAX_XFER = 64u * 1024u * 1024u;
-constexpr uint32_t DRAM_BASE = 0x8000'0000u;
-constexpr uint32_t DRAM_END = 0xa000'0000u;
-constexpr uint32_t RESERVED_TOP_SIZE = DRAM_END - (uint32_t)VRAM_BASE;
 
 typedef enum : uint32_t {
     ACM_PEND_NONE = 0u,

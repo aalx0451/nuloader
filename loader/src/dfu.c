@@ -579,12 +579,10 @@ static bool pick_region(uint32_t size,
 {
     uint32_t self_s = (uint32_t)exec_self_start();
     uint32_t self_sz = (uint32_t)(exec_self_end() - exec_self_start());
-    constexpr uint32_t DRAM_END = 0xa000'0000u;
-    constexpr uint32_t VRAM_SIZE = DRAM_END - (uint32_t)VRAM_BASE;
 
     for (uint32_t addr = min_addr; (uint64_t)addr + size <= DRAM_END; addr += 0x0010'0000u) {
         if (!exec_in_dram(addr, size) || exec_ranges_overlap(addr, size, self_s, self_sz) ||
-            exec_ranges_overlap(addr, size, (uint32_t)VRAM_BASE, VRAM_SIZE)) {
+            exec_ranges_overlap(addr, size, (uint32_t)VRAM_BASE, RESERVED_TOP_SIZE)) {
             continue;
         }
         bool clash = false;

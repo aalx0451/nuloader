@@ -17,8 +17,6 @@ constexpr uint32_t ARM_THREAD_STATE_COUNT = 17u;
 
 constexpr uint32_t MACHO_CMDS_CAP = 16384u;
 constexpr uint32_t READ_CHUNK_SIZE = 256u * 1024u;
-constexpr uint32_t DRAM_END = 0xa000'0000u;
-constexpr uint32_t RESERVED_TOP_SIZE = DRAM_END - (uint32_t)VRAM_BASE;
 
 [[gnu::section(".noinit")]] static uint8_t g_macho_cmds[MACHO_CMDS_CAP];
 
